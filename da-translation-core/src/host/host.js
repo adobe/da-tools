@@ -13,7 +13,7 @@ import { fail, ok } from '../codes.js';
 import { isIntegrity, isSafeUrl } from './child.js';
 import {
   METHODS, MESSAGE_TYPES, MAX_STATE_BYTES, MAX_BODY_BYTES, MAX_LOG_BYTES, BROWSER_TIMEOUT_MS,
-  entryLocation, hostMatches, byteLength, gatewayError, hostError,
+  entryLocation, hostMatches, byteLength, gatewayError, hostError, outcomeFor,
 } from './protocol.js';
 
 const isObject = (value) => value && typeof value === 'object' && !Array.isArray(value);
@@ -126,7 +126,11 @@ export default function createConnectorHost({
         body: JSON.stringify(payload),
         signal: controller.signal,
       });
-      if (!response.ok) return { error: await gatewayError(response) };
+      if (!response.ok) {
+        const error = await gatewayError(response);
+        context.gatewayErrors.push({ ...error, outcome: outcomeFor(error.code) });
+        return { error };
+      }
       const json = await response.json();
       if (json.warnings?.length) context.warnings.push(...json.warnings);
       return {
@@ -199,7 +203,7 @@ export default function createConnectorHost({
     const manifest = loaded.connectors[connector];
     if (!manifest) return fail('connector-unavailable', `The gateway has no connector ${connector}.`);
     const context = {
-      manifest, scope, vendorSession, assets, warnings: [], deadline: clock() + limit,
+      manifest, scope, vendorSession, assets, warnings: [], gatewayErrors: [], deadline: clock() + limit,
     };
     let sandbox;
     try {
@@ -227,14 +231,16 @@ export default function createConnectorHost({
     }
     const { result } = outcome;
     if (isObject(result) && result.error) {
-      return { ok: false, error: result.error, warnings: context.warnings };
+      return {
+        ok: false, error: result.error, warnings: context.warnings, gatewayErrors: context.gatewayErrors,
+      };
     }
     const oversized = isObject(result) && result.state !== undefined
       && byteLength(result.state) > MAX_STATE_BYTES;
     if (oversized) {
       return fail('payload-too-large', 'The connector state is over 64 KB.');
     }
-    return ok({ result, warnings: context.warnings });
+    return ok({ result, warnings: context.warnings, gatewayErrors: context.gatewayErrors });
   }
 
   const dispose = () => {

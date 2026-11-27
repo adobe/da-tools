@@ -109,7 +109,7 @@ describe('connector host calls', () => {
     const result = await host.call({
       connector: 'sample', method: 'languages', input: { options: { project: 'demo' } }, scope,
     });
-    expect(result).to.deep.equal({ ok: true, result: { pairs: 'any', options: { project: 'demo' } }, warnings: [] });
+    expect(result).to.deep.equal({ ok: true, result: { pairs: 'any', options: { project: 'demo' } }, warnings: [], gatewayErrors: [] });
     expect(sandboxes[0].options.url).to.equal('https://cdn.jsdelivr.net/npm/@adobe/aem-translation-connector-sample@1.0.0/dist/connector.js');
     expect(sandboxes[0].options.integrity).to.equal(manifest().integrity);
   });
@@ -277,6 +277,34 @@ describe('connector host egress', () => {
       const result = await host.call({ connector: 'sample', method: 'status', scope });
       expect(result.error.code, code).to.equal(code);
     }));
+  });
+
+  it('records gateway refusals on the call result even when the connector hides them', async () => {
+    const { host } = setup({
+      connector: {
+        status: async (input, h) => {
+          await h.message({ type: 'egress', url: 'https://api.sample.example.com/x' });
+          return { state: {}, items: [] };
+        },
+      },
+      gateway: { egress: () => new Response(JSON.stringify({ error: 'secret-missing', message: 'no' }), { status: 409 }) },
+    });
+    const result = await host.call({ connector: 'sample', method: 'status', scope });
+    expect(result.ok).to.equal(true);
+    expect(result.gatewayErrors).to.deep.equal([{
+      code: 'secret-missing', status: 409, message: 'no', outcome: { state: 'blocked', reason: 'secret-missing' },
+    }]);
+  });
+
+  it('records gateway refusals on a failed call too', async () => {
+    const { host } = setup({
+      connector: { status: async (input, h) => h.message({ type: 'egress', url: 'https://api.sample.example.com/x' }) },
+      gateway: { egress: () => new Response('', { status: 429, headers: { 'retry-after': '3' } }) },
+    });
+    const result = await host.call({ connector: 'sample', method: 'status', scope });
+    expect(result.ok).to.equal(false);
+    expect(result.gatewayErrors[0]).to.deep.include({ code: 'rate-limited', status: 429, retryAfter: 3 });
+    expect(result.gatewayErrors[0].outcome).to.deep.equal({ state: null, reason: 'rate-limited' });
   });
 
   it('keeps Retry-After on a rate limit', async () => {
