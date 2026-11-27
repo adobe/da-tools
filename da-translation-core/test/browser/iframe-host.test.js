@@ -178,6 +178,23 @@ describe('browser connector host', () => {
     expect(frames()).to.equal(1);
   });
 
+  it('accepts exactly one init message', async () => {
+    const text = await readText('probe/1.0.0/connector.js');
+    ({ host } = await setup({
+      manifests: { probe: { id: 'probe', version: '1.0.0', entry: 'connector.js', integrity: await sri(text) } },
+      egress: () => new Response('{}'),
+    }));
+    await host.call({ connector: 'probe', method: 'languages', input: {}, scope });
+    const channel = new MessageChannel();
+    const replies = [];
+    channel.port1.onmessage = ({ data }) => replies.push(data);
+    document.querySelector('iframe').contentWindow.postMessage({ type: 'init' }, '*', [channel.port2]);
+    await new Promise((resolve) => { setTimeout(resolve, 50); });
+    channel.port1.postMessage({ type: 'call', id: 1, method: 'languages', input: {} });
+    await new Promise((resolve) => { setTimeout(resolve, 150); });
+    expect(replies).to.deep.equal([]);
+  });
+
   it('removes its iframes on dispose', async () => {
     const text = await readText('probe/1.0.0/connector.js');
     ({ host } = await setup({
