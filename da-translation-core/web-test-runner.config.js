@@ -9,6 +9,26 @@
  * OF ANY KIND, either express or implied. See the License for the specific language
  * governing permissions and limitations under the License.
  */
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+
+const NO_STORE_PORT = 8003;
+
+createServer(async (request, response) => {
+  try {
+    const body = await readFile(new URL(`./test/fixtures${new URL(request.url, 'http://x').pathname}`, import.meta.url));
+    response.writeHead(200, {
+      'content-type': 'application/javascript',
+      'cache-control': 'no-store',
+      'access-control-allow-origin': '*',
+    });
+    response.end(body);
+  } catch {
+    response.writeHead(404);
+    response.end();
+  }
+}).listen(NO_STORE_PORT);
+
 export default {
   coverageConfig: {
     exclude: [

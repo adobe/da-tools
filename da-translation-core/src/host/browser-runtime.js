@@ -9,12 +9,12 @@
  * OF ANY KIND, either express or implied. See the License for the specific language
  * governing permissions and limitations under the License.
  */
-import { buildCsp, buildSrcdoc, BOOTSTRAP } from './child.js';
+import { buildCsp, buildSrcdoc, inlineScripts } from './child.js';
 
 const LOAD_TIMEOUT_MS = 10000;
 
-async function bootHash(crypto) {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(BOOTSTRAP));
+async function hashOf(crypto, text) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
   return btoa(String.fromCharCode(...new Uint8Array(digest)));
 }
 
@@ -22,7 +22,8 @@ export default function createBrowserRuntime({ document, loadTimeoutMs = LOAD_TI
   const view = document.defaultView;
 
   async function createSandbox({ url, folder, integrity }) {
-    const csp = buildCsp({ folder, bootHash: await bootHash(view.crypto) });
+    const hashes = await Promise.all(inlineScripts({ url, integrity }).map((text) => hashOf(view.crypto, text)));
+    const csp = buildCsp({ folder, hashes });
     const frame = document.createElement('iframe');
     frame.setAttribute('sandbox', 'allow-scripts');
     frame.hidden = true;

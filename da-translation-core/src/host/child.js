@@ -9,9 +9,21 @@
  * OF ANY KIND, either express or implied. See the License for the specific language
  * governing permissions and limitations under the License.
  */
+export const GATE = `
+window.entryLoaded = new Promise((resolve, reject) => {
+  const settle = (event, done) => {
+    if (event.target.tagName === 'SCRIPT' && event.target.integrity) done();
+  };
+  document.addEventListener('load', (event) => settle(event, resolve), true);
+  document.addEventListener('error', (event) => settle(event, reject), true);
+});
+`;
+
 export const BOOTSTRAP = `
 const { src } = document.querySelector('script[integrity]');
-const connector = await import(src).then((module) => module.default, () => null);
+const connector = await window.entryLoaded
+  .then(() => import(src))
+  .then((module) => module.default, () => null);
 const wire = (port) => {
   const waiting = new Map();
   let counter = 0;
@@ -38,9 +50,12 @@ const wire = (port) => {
     }
   };
 };
-window.addEventListener('message', ({ data, ports }) => {
-  if (data?.type === 'init' && ports[0]) wire(ports[0]);
-});
+const accept = ({ data, ports, source }) => {
+  if (source !== parent || data?.type !== 'init' || !ports[0]) return;
+  window.removeEventListener('message', accept);
+  wire(ports[0]);
+};
+window.addEventListener('message', accept);
 parent.postMessage({ type: connector ? 'ready' : 'load-error' }, '*');
 `;
 
@@ -60,12 +75,19 @@ export const isSafeUrl = (value) => {
 
 export const isIntegrity = (value) => typeof value === 'string' && INTEGRITY.test(value);
 
-export function buildCsp({ folder, bootHash }) {
-  return `default-src 'none'; script-src 'sha256-${bootHash}' ${folder}`;
+export const importMapText = ({ url, integrity }) => JSON.stringify({
+  integrity: { [url]: integrity },
+});
+
+export const inlineScripts = (entry) => [GATE, importMapText(entry), BOOTSTRAP];
+
+export function buildCsp({ folder, hashes }) {
+  const sources = hashes.map((hash) => `'sha256-${hash}'`).join(' ');
+  return `default-src 'none'; script-src ${sources} ${folder}`;
 }
 
 export function buildSrcdoc({
   url, integrity, csp,
 }) {
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"></head><body><script type="module" src="${url}" integrity="${integrity}" crossorigin="anonymous"></script><script type="module">${BOOTSTRAP}</script></body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><script>${GATE}</script><script type="importmap">${importMapText({ url, integrity })}</script></head><body><script type="module" src="${url}" integrity="${integrity}" crossorigin="anonymous"></script><script type="module">${BOOTSTRAP}</script></body></html>`;
 }

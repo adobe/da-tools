@@ -113,6 +113,27 @@ describe('browser connector host', () => {
     expect(frames()).to.equal(0);
   });
 
+  it('never runs a bundle that fails its integrity check, even when the server sends no-store', async () => {
+    const noStore = 'http://localhost:8003';
+    const served = await fetch(`${noStore}/nostore/1.0.0/connector.js`);
+    expect(served.headers.get('cache-control')).to.equal('no-store');
+    const ran = [];
+    const listen = (event) => {
+      if (event.data?.type === 'nostore-ran') ran.push(event.data);
+    };
+    window.addEventListener('message', listen);
+    ({ host } = await setup({
+      manifests: { nostore: { id: 'nostore', version: '1.0.0', entry: 'connector.js', integrity: `sha384-${'A'.repeat(64)}` } },
+      egress: () => new Response('{}'),
+      hostOptions: { devBaseUrl: noStore },
+    }));
+    const result = await host.call({ connector: 'nostore', method: 'languages', input: {}, scope });
+    await new Promise((resolve) => { setTimeout(resolve, 100); });
+    window.removeEventListener('message', listen);
+    expect(result.error.code).to.equal('connector-unavailable');
+    expect(ran).to.deep.equal([]);
+  });
+
   it('isolates the connector: no network, storage, cookies, parent access, or other scripts', async () => {
     const text = await readText('probe/1.0.0/connector.js');
     const manifest = {

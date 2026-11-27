@@ -70,8 +70,8 @@ describe('host protocol', () => {
   });
 
   it('builds the CSP: nothing allowed except the bootstrap hash and the connector folder', () => {
-    const csp = buildCsp({ folder: 'https://cdn.jsdelivr.net/npm/p@1/', bootHash: 'HASH=' });
-    expect(csp).to.equal("default-src 'none'; script-src 'sha256-HASH=' https://cdn.jsdelivr.net/npm/p@1/");
+    const csp = buildCsp({ folder: 'https://cdn.jsdelivr.net/npm/p@1/', hashes: ['A=', 'B='] });
+    expect(csp).to.equal("default-src 'none'; script-src 'sha256-A=' 'sha256-B=' https://cdn.jsdelivr.net/npm/p@1/");
     expect(csp).to.not.include('unsafe');
     expect(csp).to.not.include('connect-src');
   });
@@ -81,6 +81,8 @@ describe('host protocol', () => {
     expect(doc).to.include('<meta http-equiv="Content-Security-Policy" content="default-src \'none\'">');
     expect(doc).to.include('<script type="module" src="https://x.example/a.js" integrity="sha384-abc" crossorigin="anonymous"></script>');
     expect(doc).to.include(`<script type="module">${BOOTSTRAP}</script>`);
+    expect(doc).to.include('<script type="importmap">{"integrity":{"https://x.example/a.js":"sha384-abc"}}</script>');
+    expect(doc.indexOf('importmap')).to.be.lessThan(doc.indexOf('type="module"'));
   });
 
   it('matches signed URL hosts with one wildcard level', () => {
