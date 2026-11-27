@@ -46,8 +46,8 @@ describe('construction', () => {
 
   it('leaves the C2 methods unimplemented, with a code', async () => {
     const core = await makeCore(createFakeDa());
-    expect(await core.plan({})).to.deep.include({ ok: false });
-    expect((await core.jobs.advance({})).error.code).to.equal('not-implemented');
+    expect((await core.plan({ action: 'copy', pages: [] })).error.code).to.equal('not-implemented');
+    
     expect((await core.config.migrate('x')).error.code).to.equal('not-implemented');
   });
 

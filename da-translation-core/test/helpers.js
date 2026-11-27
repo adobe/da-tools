@@ -96,7 +96,7 @@ export function createFakeDa({ org = 'org', sites = {}, pageSize = 0 } = {}) {
 
   const respond = (status, body, headers = {}) => new Response(
     status === 204 || status === 304 ? null : body,
-    { status, headers },
+    { status, headers: { date: new Date(state.serverNow ? state.serverNow() : Date.now()).toUTCString(), ...headers } },
   );
 
   function listing(site, folder) {
@@ -272,3 +272,103 @@ export async function makeCore(da, options = {}) {
 
 export const LOC = '/.da/loc/config/locations.json';
 export const TRANS = '/.da/loc/config/translation.json';
+
+const upper = (html) => {
+  const stack = [];
+  return html.split(/(<[^>]+>)/).map((part) => {
+    if (part.startsWith('</')) {
+      stack.pop();
+      return part;
+    }
+    if (part.startsWith('<')) {
+      if (!part.endsWith('/>') && !/^<(br|img|hr|meta|link|input)\b/i.test(part)) {
+        stack.push(part.includes('translate="no"') || stack.at(-1) === true);
+      }
+      return part;
+    }
+    return stack.at(-1) ? part : part.toUpperCase();
+  }).join('');
+};
+
+export function createStubVendor() {
+  const jobs = new Map();
+  const state = { calls: [], statusCalls: 0, readyAfter: 2 };
+  const handle = ({ method, url, body }) => {
+    const { pathname, searchParams } = new URL(url);
+    const path = pathname.replace('/v1/projects/demo', '');
+    state.calls.push(`${method} ${path}`);
+    const json = (status, value) => ({ status, headers: { 'content-type': 'application/json' }, body: JSON.stringify(value) });
+    if (method === 'GET' && path === '/languages') return json(200, { pairs: [{ from: 'en', to: ['de', 'fr'] }] });
+    if (method === 'POST' && path === '/jobs') {
+      const payload = JSON.parse(body);
+      const id = `job-${jobs.size + 1}`;
+      jobs.set(id, { ...payload, polls: 0 });
+      return json(201, { id });
+    }
+    if (method === 'GET' && path === '/jobs') {
+      const found = [...jobs.entries()].filter(([, job]) => job.name === searchParams.get('name'));
+      return json(200, { jobs: found.map(([id]) => ({ id })) });
+    }
+    const match = path.match(/^\/jobs\/([^/]+)(?:\/translations\/([^?]+))?/);
+    const job = match && jobs.get(match[1]);
+    if (!job) return json(404, {});
+    if (method === 'GET' && !match[2]) {
+      job.polls += 1;
+      state.statusCalls += 1;
+      const done = job.polls >= state.readyAfter;
+      return json(200, {
+        progress: done ? 100 : 40,
+        documents: job.documents.flatMap((doc) => job.targets.map((lang) => ({ id: doc.id, lang, state: done ? 'done' : 'translating' }))),
+      });
+    }
+    if (method === 'GET') {
+      const ids = (searchParams.get('ids') ?? '').split(',').map(decodeURIComponent);
+      return json(200, { documents: job.documents.filter((doc) => ids.includes(doc.id)).map((doc) => ({ id: doc.id, html: upper(doc.html) })) });
+    }
+    if (method === 'POST') {
+      job.cancelled = true;
+      return { status: 204, headers: {}, body: '' };
+    }
+    return json(400, {});
+  };
+  return { handle, jobs, state };
+}
+
+export async function createFakeGateway({ da, vendor, manifest, connector }) {
+  const sandboxes = [];
+  const runtime = {
+    createSandbox: async () => {
+      const sandbox = {
+        killed: false,
+        async call({ method, input, onMessage }) {
+          try {
+            return { type: 'result', result: await connector[method](input, { message: onMessage }) };
+          } catch (error) {
+            return { type: 'error', message: error.message };
+          }
+        },
+        kill() { sandbox.killed = true; },
+      };
+      sandboxes.push(sandbox);
+      return sandbox;
+    },
+  };
+  const egress = [];
+  const fetch = async (url, init = {}) => {
+    if (url === 'https://gw.test/connectors') return new Response(JSON.stringify({ connectors: { sample: manifest } }));
+    if (url === 'https://gw.test/egress') {
+      const body = JSON.parse(init.body);
+      egress.push(body);
+      const answer = vendor.handle(body.request);
+      return new Response(JSON.stringify(answer));
+    }
+    return da.fetch(url, init);
+  };
+  return { fetch, runtime, egress, sandboxes };
+}
+
+export async function readFixture(path) {
+  const url = new URL(path, import.meta.url);
+  if (isNode) return (await import('node:fs/promises')).readFile(url, 'utf-8');
+  return (await fetch(url)).text();
+}

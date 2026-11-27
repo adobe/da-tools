@@ -22,7 +22,7 @@ export const CODES = Object.freeze([
   'asset-too-large', 'context-missing', 'forbidden-publish', 'active-loc-projects',
   'no-config-write', 'no-config-site-write', 'already-migrated', 'msm-site',
   'locale-language-unknown', 'unauthenticated', 'payload-too-large', 'timeout',
-  'unsupported-message', 'not-implemented',
+  'unsupported-message', 'not-implemented', 'org-not-allowed', 'legacy-config-not-migrated',
 ]);
 
 export const ok = (data = {}) => ({ ok: true, ...data });

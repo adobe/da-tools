@@ -18,6 +18,11 @@ const CONTINUATION = 'da-continuation-token';
 
 const strong = (etag) => (etag && !etag.startsWith('W/') ? etag : null);
 
+const dateOf = (response) => {
+  const value = response.headers.get('date');
+  return value ? Date.parse(value) : null;
+};
+
 const lastModifiedOf = (response) => {
   const value = response.headers.get('last-modified');
   return value ? Date.parse(value) : null;
@@ -35,6 +40,7 @@ export default function createHelix5({
     exists: response.ok,
     etag: strong(response.headers.get('etag')),
     lastModified: lastModifiedOf(response),
+    date: dateOf(response),
     actions: parseActions(response.headers.get('x-da-actions')),
   });
 
@@ -62,7 +68,8 @@ export default function createHelix5({
       headers: writeHeaders({ contentType, ifMatch, ifNoneMatch }),
       body,
     });
-    return { ok: response.ok, status: response.status, etag: strong(response.headers.get('etag')) };
+    return { ok: response.ok, status: response.status, etag: strong(response.headers.get('etag')), date: dateOf(response),
+    };
   }
 
   async function remove({ site, path }) {

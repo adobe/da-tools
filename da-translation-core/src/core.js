@@ -10,6 +10,8 @@
  * governing permissions and limitations under the License.
  */
 import { fail, ok } from './codes.js';
+import createLegacyDetector from './legacy.js';
+import createJobs from './jobs/index.js';
 import createApi from './backend/index.js';
 import createConfigService from './config-service.js';
 import createStatusService from './status-service.js';
@@ -40,6 +42,9 @@ export default function createCore({
   api,
   canonicalize,
   gateway,
+  allowlist,
+  user,
+  sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }),
   origins = {},
   hlx6,
   jobs: jobsProvider,
@@ -72,8 +77,14 @@ export default function createCore({
     }
   };
   const config = createConfigService({ api: backends, getManifests, getHealth });
+  const legacy = createLegacyDetector({ api: backends, config });
+  const jobView = new Map();
+  const view = { find: ({ site, path }) => jobView.get(`${site}:${path}`) ?? null };
   const statusService = createStatusService({
-    org, api: backends, config, merge, canonicalize: toCanonical, clock, log, jobs: jobsProvider,
+    org, api: backends, config, merge, canonicalize: toCanonical, clock, log, jobs: jobsProvider ?? view,
+  });
+  const engine = createJobs({
+    org, api: backends, config, status: statusService, indexStore: statusService.indexStore, merge, connectors, clock, sleep, user, log, allowlist, legacy, view: jobView,
   });
 
   async function credentialHealth({ site }) {
@@ -122,7 +133,7 @@ export default function createCore({
       read: (site) => config.read(lower(site)),
       validate: (site, rows) => config.validate(lower(site), rows),
       write: (site, rows, options) => config.write(lower(site), rows, options),
-      detectLegacy: notImplemented('config.detectLegacy'),
+      detectLegacy: async (site) => ok(await legacy.detect(lower(site))),
       migrate: notImplemented('config.migrate'),
     }),
     translation: guardAll({
@@ -156,17 +167,9 @@ export default function createCore({
     statusMany: guard((locationId, options) => statusService.statusMany(locationId, options)),
     onStatus: statusService.onStatus,
     needsAction: notImplemented('needsAction'),
-    plan: notImplemented('plan'),
-    execute: notImplemented('execute'),
-    jobs: {
-      list: notImplemented('jobs.list'),
-      get: notImplemented('jobs.get'),
-      advance: notImplemented('jobs.advance'),
-      retry: notImplemented('jobs.retry'),
-      cancel: notImplemented('jobs.cancel'),
-      archive: notImplemented('jobs.archive'),
-      resolveSubmission: notImplemented('jobs.resolveSubmission'),
-    },
+    plan: guard(engine.plan),
+    execute: guard(engine.execute),
+    jobs: guardAll(engine.jobs),
     diffSummary: guard(diffSummary),
     clearCache: () => {
       config.clear();

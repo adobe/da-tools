@@ -132,7 +132,7 @@ export default function createStatusService({
       lastCopy,
     });
     return ok({
-      status: computed, source, target, sourceRef,
+      status: computed, source, target, sourceRef, redacted,
     });
   }
 
@@ -400,12 +400,30 @@ export default function createStatusService({
     return ok({ items, stale: stalePaths.length, done });
   }
 
+  async function recordApplied(model, location, applied) {
+    const entries = {};
+    await pool(applied, CONCURRENCY, async ({ path, lastCopy }) => {
+      const result = await live(model, location, location.site, path, { withPublish: false, lastCopy })
+        .catch(() => null);
+      if (!result?.ok) return;
+      entries[path] = entryFromStatus(result.status, { source: result.source, target: result.target });
+    });
+    await writeIndex(location.site, location, entries);
+  }
+
   const onStatus = (callback) => {
     listeners.add(callback);
     return () => listeners.delete(callback);
   };
 
   return {
-    status, statusMany, onStatus, indexStore, clear: () => readable.clear(),
+    status,
+    statusMany,
+    onStatus,
+    indexStore,
+    analyze,
+    recordApplied,
+    inspect: (model, location, site, path) => live(model, location, site, path, { withPublish: false }),
+    clear: () => readable.clear(),
   };
 }

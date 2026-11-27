@@ -15,6 +15,11 @@ import {
 
 const FOLDER = 'application/folder';
 
+const dateOf = (response) => {
+  const value = response.headers.get('date');
+  return value ? Date.parse(value) : null;
+};
+
 const lastModifiedOf = (response) => {
   const value = response.headers.get('last-modified');
   return value ? Date.parse(value) : null;
@@ -31,6 +36,7 @@ export default function createHelix6({ org, fetch, aemApi = AEM_API }) {
     exists: response.ok,
     etag: response.headers.get('etag'),
     lastModified: lastModifiedOf(response),
+    date: dateOf(response),
     actions: null,
   });
 
@@ -52,7 +58,9 @@ export default function createHelix6({ org, fetch, aemApi = AEM_API }) {
       headers: writeHeaders({ contentType, ifMatch, ifNoneMatch }),
       body,
     });
-    return { ok: response.ok, status: response.status, etag: response.headers.get('etag') };
+    return {
+      ok: response.ok, status: response.status, etag: response.headers.get('etag'), date: dateOf(response),
+    };
   }
 
   async function remove({ site, path }) {
