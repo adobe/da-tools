@@ -294,6 +294,8 @@ export function createStubVendor() {
   const jobs = new Map();
   const state = { calls: [], statusCalls: 0, readyAfter: 2 };
   const handle = ({ method, url, body }) => {
+    const forced = state.override?.({ method, url, body });
+    if (forced) return forced;
     const { pathname, searchParams } = new URL(url);
     const path = pathname.replace('/v1/projects/demo', '');
     state.calls.push(`${method} ${path}`);

@@ -166,7 +166,7 @@ export default function createCore({
     status: guard((site, path) => statusService.status(lower(site), path)),
     statusMany: guard((locationId, options) => statusService.statusMany(locationId, options)),
     onStatus: statusService.onStatus,
-    needsAction: notImplemented('needsAction'),
+    needsAction: guard(engine.needsAction),
     plan: guard(engine.plan),
     execute: guard(engine.execute),
     jobs: guardAll(engine.jobs),

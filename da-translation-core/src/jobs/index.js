@@ -300,6 +300,61 @@ export default function createJobs(base) {
     });
   }
 
+  async function needsAction({ site, location } = {}) {
+    const { model } = await base.config.tree(site?.toLowerCase());
+    const groups = Object.fromEntries(['needsUpdate', 'needsReview', 'notCopied', 'waitingOnVendor',
+      'failedOrBlocked', 'notPublished', 'config'].map((id) => [id, { id, count: 0, byLocation: {} }]));
+    const bump = (id, locationId, by = 1) => {
+      groups[id].count += by;
+      groups[id].byLocation[locationId] = (groups[id].byLocation[locationId] ?? 0) + by;
+    };
+    let asOf = null;
+    const targets = [...model.locations.values()].filter((entry) => entry.source && entry.valid
+      && (!site || entry.site === site.toLowerCase()) && (!location || entry.id === location));
+    const sites = new Set();
+    await Promise.all(targets.map(async (target) => {
+      const backend = await base.api.backend(target.site);
+      const access = await backend.permissions({ site: target.site, path: target.path });
+      if (access.known && !access.write) return;
+      const stored = await base.indexStore.read(target.site, target);
+      Object.values(stored.stale ? {} : stored.index.status).forEach((entry) => {
+        asOf = asOf === null ? entry.checkedAt : Math.min(asOf, entry.checkedAt);
+      });
+      Object.entries(stored.stale ? {} : stored.index.status).forEach(([, entry]) => {
+        if (entry.sync === 'behind') bump('needsUpdate', target.id);
+        if (entry.sync === 'pending-review') bump('needsReview', target.id);
+        if (entry.relationState === 'not-created') bump('notCopied', target.id);
+        if (['behind', 'none'].some((value) => entry.publish?.preview === value || entry.publish?.live === value)
+          && entry.relationState !== 'not-created' && (entry.publish.preview === 'behind' || entry.publish.live === 'behind')) {
+          bump('notPublished', target.id);
+        }
+      });
+      await Promise.all((stored.index.jobs ?? []).map(async (entry) => {
+        const loaded = await store.read(entry.ref);
+        if (!loaded.ok) return;
+        loaded.job.items.filter((item) => item.locationId === target.id).forEach((item) => {
+          if (['failed', 'blocked', 'forbidden', 'stale-plan'].includes(item.state)
+            || item.reasons.includes('needs-confirmation') || item.reasons.includes('submission-uncertain')) {
+            bump('failedOrBlocked', target.id);
+          }
+          const vendor = item.connectorRef === undefined ? null : loaded.job.connectorJobs[item.connectorRef];
+          const lang = target.language;
+          if (item.state === 'translating' && vendor?.status[lang]?.status === 'awaiting-authorization') {
+            bump('waitingOnVendor', target.id);
+          }
+        });
+      }));
+      sites.add(target.site);
+    }));
+    await Promise.all([...sites].map(async (name) => {
+      const read = await base.config.read(name);
+      if (!read.ok) return;
+      read.issues.filter((entry) => entry.level === 'error' || entry.code === 'secret-key-deprecated')
+        .forEach((entry) => bump('config', entry.locationId ?? name));
+    }));
+    return ok({ asOf, groups: Object.values(groups) });
+  }
+
   async function advance(ref, options) {
     return runner.advance(ref, options);
   }
@@ -307,6 +362,7 @@ export default function createJobs(base) {
   return {
     plan: planner.plan,
     execute,
+    needsAction,
     jobs: {
       list, get, advance, retry, cancel, archive, resolveSubmission,
     },
