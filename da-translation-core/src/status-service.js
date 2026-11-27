@@ -34,6 +34,8 @@ async function pool(items, limit, fn) {
   return results;
 }
 
+const second = (value) => (value === null || value === undefined ? null : Math.floor(value / 1000));
+
 const relationFor = (location, exists) => {
   if (!location.source) return 'root';
   return exists ? 'copied' : 'not-created';
@@ -331,8 +333,8 @@ export default function createStatusService({
     const staleSet = new Set();
     const items = [...found.entries()].map(([path, info]) => {
       const entry = known[path];
-      const changed = !entry || entry.tgtLM !== (info.tgtLM ?? null)
-        || entry.srcLM !== (info.srcLM ?? null);
+      const changed = !entry || second(entry.tgtLM) !== second(info.tgtLM)
+        || second(entry.srcLM) !== second(info.srcLM);
       if (changed || refresh === 'all') staleSet.add(path);
       if (!entry) return placeholder(location, site, path, info.targetListed);
       return fromEntry(model, location, site, path, entry, changed);
