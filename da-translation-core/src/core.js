@@ -61,12 +61,20 @@ export default function createCore({
     const loaded = await connectors?.manifests?.().catch(() => null);
     return loaded?.ok ? loaded.connectors : null;
   };
-  const config = createConfigService({ api: backends, getManifests });
+  const gatewayUrl = gateway?.replace(/\/+$/, '');
+  const getHealth = async (site) => {
+    if (!gatewayUrl) return null;
+    try {
+      const response = await fetch(`${gatewayUrl}/credential-health?org=${encodeURIComponent(org)}&site=${encodeURIComponent(site)}`, { cache: 'no-store' });
+      return response.ok ? await response.json() : null;
+    } catch {
+      return null;
+    }
+  };
+  const config = createConfigService({ api: backends, getManifests, getHealth });
   const statusService = createStatusService({
     org, api: backends, config, merge, canonicalize: toCanonical, clock, log, jobs: jobsProvider,
   });
-
-  const gatewayUrl = gateway?.replace(/\/+$/, '');
 
   async function credentialHealth({ site }) {
     if (!gatewayUrl) return fail('connector-unavailable', 'No gateway is configured.');

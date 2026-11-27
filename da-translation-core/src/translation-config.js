@@ -118,3 +118,22 @@ export function checkTranslation({
   }
   return out;
 }
+
+export function checkHealth({ location, effective, health }) {
+  const route = routingFor(effective.tables, location.language);
+  const fields = health.connectors?.[route?.connector] ?? {};
+  const base = { site: location.site, locationId: location.id, field: 'modes' };
+  const out = [];
+  Object.entries(fields).forEach(([name, field]) => {
+    if (field?.keyRetired) {
+      out.push(issue('error', 'secret-key-retired', {
+        ...base, message: `The credential ${name} was sealed with a retired key.`,
+      }));
+    } else if (field?.retireDate) {
+      out.push(issue('warning', 'secret-key-deprecated', {
+        ...base, message: `The credential ${name} uses a key retired on ${field.retireDate}.`,
+      }));
+    }
+  });
+  return out;
+}

@@ -15,14 +15,14 @@ import { parseSheet, serializeSheet, withTab } from './sheet.js';
 import { buildModel } from './tree.js';
 import { siteOf, LOCATIONS_FILE, TRANSLATION_FILE } from './paths.js';
 import {
-  parseTranslationSheet, toTranslationSheet, validateTables, checkTranslation,
+  parseTranslationSheet, toTranslationSheet, validateTables, checkTranslation, checkHealth,
 } from './translation-config.js';
 
 const JSON_TYPE = 'application/json';
 
 const TRANSLATION_CODES = new Set([
   'translation-not-configured', 'connector-not-allowed', 'secret-missing',
-  'translation-config-chain', 'translation-config-invalid-pointer',
+  'translation-config-chain', 'translation-config-invalid-pointer', 'secret-key-retired',
 ]);
 
 const metaVersion = (sheet) => {
@@ -30,7 +30,9 @@ const metaVersion = (sheet) => {
   return row ? Number(row.value) : CONFIG_VERSION;
 };
 
-export default function createConfigService({ api, getManifests = async () => null }) {
+export default function createConfigService({
+  api, getManifests = async () => null, getHealth = async () => null,
+}) {
   const sites = new Map();
   const translations = new Map();
   let discovered = null;
@@ -137,6 +139,12 @@ export default function createConfigService({ api, getManifests = async () => nu
     [...model.locations.values()]
       .filter((location) => location.site === site && location.valid && location.modes.includes('translate'))
       .forEach((location) => out.push(...checkTranslation({ location, effective, manifests })));
+    const health = effective.ok ? await getHealth(effective.configSite) : null;
+    if (health) {
+      [...model.locations.values()]
+        .filter((location) => location.site === site && location.valid && location.modes.includes('translate'))
+        .forEach((location) => out.push(...checkHealth({ location, effective, health })));
+    }
     return out;
   }
 

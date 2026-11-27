@@ -205,6 +205,52 @@ describe('translation checks in config.read', () => {
   });
 });
 
+describe('credential health in config.read', () => {
+  it('warns secret-key-deprecated for a key being retired, and errors for a retired key', async () => {
+    const da = world();
+    const asked = [];
+    const fetch = async (url, init) => {
+      if (url.startsWith('https://gw.example.com/credential-health')) {
+        asked.push(url);
+        return new Response(JSON.stringify({ connectors: { sample: { apiKey: { status: 'set', kid: '1', retireDate: '2027-01-01' } } } }));
+      }
+      return da.fetch(url, init);
+    };
+    const core = await makeCore(da, { fetch, gateway: 'https://gw.example.com' });
+    const result = await core.config.read('global');
+    const entry = result.issues.find((item) => item.code === 'secret-key-deprecated');
+    expect(entry).to.include({ level: 'warning', locationId: 'global:/de' });
+    expect(asked).to.deep.equal(['https://gw.example.com/credential-health?org=org&site=global']);
+    const retired = await makeCore(da, {
+      gateway: 'https://gw.example.com',
+      fetch: async (url, init) => (url.startsWith('https://gw.example.com') ? new Response(JSON.stringify({ connectors: { sample: { apiKey: { status: 'set', keyRetired: true, retireDate: '2026-01-01' } } } })) : da.fetch(url, init)),
+    });
+    const second = await retired.config.read('global');
+    expect(second.issues.find((item) => item.code === 'secret-key-retired').level).to.equal('error');
+    expect(second.locations.find((item) => item.id === 'global:/de')).to.include({ valid: true, translateBlocked: true });
+  });
+
+  it('reads the health of the config site when the config is shared, and ignores a failing gateway', async () => {
+    const da = world();
+    da.seed('global', TRANS, sheet({ use: [{ site: 'shared' }] }));
+    da.seed('shared', TRANS, translation());
+    const asked = [];
+    const core = await makeCore(da, {
+      gateway: 'https://gw.example.com',
+      fetch: async (url, init) => {
+        if (url.startsWith('https://gw.example.com')) {
+          asked.push(url);
+          return new Response('', { status: 500 });
+        }
+        return da.fetch(url, init);
+      },
+    });
+    const result = await core.config.read('global');
+    expect(result.issues.map((item) => item.code)).to.not.include('secret-key-deprecated');
+    expect(asked).to.deep.equal(['https://gw.example.com/credential-health?org=org&site=shared']);
+  });
+});
+
 describe('config.validate', () => {
   it('validates edited rows without writing', async () => {
     const da = world();
