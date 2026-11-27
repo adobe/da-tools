@@ -152,7 +152,7 @@ export default function createRunner(deps) {
         item.source.etag = page.etag ?? item.source.etag;
       }
       const planned = item.target.etag;
-      if (!translated && item.expect !== 'create' && !target.exists) {
+      if (item.expect !== 'create' && !target.exists) {
         return setItem(ctx, item, 'stale-plan', ['stale-plan']);
       }
       let destructive = false;
@@ -169,7 +169,7 @@ export default function createRunner(deps) {
       }
       if (destructive && !confirmedFor(ctx, item, target.etag) && !(ctx.planConfirmed?.has(item.key) && ctx.planConfirmed.get(item.key) === (planned ?? target.etag))) {
         item.destructive = true;
-        return setItem(ctx, item, 'pending', ['needs-confirmation']);
+        return setItem(ctx, item, translated ? 'translating' : 'pending', ['needs-confirmation']);
       }
       item.destructive = destructive;
       const path = `/${org}/${item.site}${item.path}`;
@@ -552,8 +552,8 @@ export default function createRunner(deps) {
     const items = byKey(job);
     const open = job.items.filter((item) => OPEN.includes(item.state) || (item.state === 'blocked' && waitingOnParent(item, items)));
     const followPending = job.followUps.some((entry) => entry.state === 'pending');
-    const runnable = job.items.some((item) => item.state === 'pending' && (ready(ctx, item)
-      || item.reasons.includes('needs-confirmation') || item.reasons.includes('advancer-forbidden')));
+    const runnable = job.items.some((item) => (item.state === 'pending' && (ready(ctx, item)
+      || item.reasons.includes('advancer-forbidden'))) || item.reasons.includes('needs-confirmation'));
     const submittable = job.items.some((item) => item.state === 'translating' && job.connectorJobs[item.connectorRef]?.submit === 'pending');
     if (!open.length && !followPending) {
       const bad = job.items.some((item) => ['failed', 'forbidden', 'stale-plan', 'cancelled', 'blocked'].includes(item.state));

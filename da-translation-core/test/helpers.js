@@ -356,17 +356,23 @@ export async function createFakeGateway({ da, vendor, manifest, connector }) {
     },
   };
   const egress = [];
+  const state = { refuse: null };
   const fetch = async (url, init = {}) => {
     if (url === 'https://gw.test/connectors') return new Response(JSON.stringify({ connectors: { sample: manifest } }));
     if (url === 'https://gw.test/egress') {
       const body = JSON.parse(init.body);
       egress.push(body);
+      if (state.refuse) {
+        return new Response(JSON.stringify({ error: state.refuse.error, message: state.refuse.error }), { status: state.refuse.status });
+      }
       const answer = vendor.handle(body.request);
       return new Response(JSON.stringify(answer));
     }
     return da.fetch(url, init);
   };
-  return { fetch, runtime, egress, sandboxes };
+  return {
+    fetch, runtime, egress, sandboxes, state,
+  };
 }
 
 export async function readFixture(path) {

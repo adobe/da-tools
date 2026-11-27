@@ -230,13 +230,16 @@ export default function createJobs(base) {
     if (!first.ok) return first;
     if (base.connectors) {
       const model = (await base.config.modelFor(ref.site)).model;
+      const translation = await base.config.effectiveTranslation(ref.site);
+      const optionsFor = (connector) => Object.fromEntries((translation.ok ? translation.tables.options : [])
+        .filter((row) => row.connector === connector).map((row) => [row.key, row.value]));
       await Promise.all(first.job.connectorJobs.map(async (entry, index) => {
         const members = first.job.items.filter((item) => item.connectorRef === index && item.state === 'translating');
         if (entry.submit !== 'submitted' || !members.length) return;
         const locations = [...new Set(members.map((item) => model.locations.get(item.locationId)?.path).filter(Boolean))];
         if (!locations.length) return;
         await base.connectors.call({
-          connector: entry.connector, method: 'cancel', input: { options: {}, state: entry.state }, scope: { site: ref.site, locations },
+          connector: entry.connector, method: 'cancel', input: { options: optionsFor(entry.connector), state: entry.state }, scope: { site: ref.site, locations },
         }).catch(() => null);
       }));
     }
@@ -254,6 +257,14 @@ export default function createJobs(base) {
   }
 
   async function retry(ref, { items } = {}) {
+    const first = await get(ref);
+    if (!first.ok) return first;
+    const fresh = new Map();
+    await Promise.all(first.job.items.filter((item) => item.state === 'stale-plan'
+      && (!items || items.includes(item.key))).map(async (item) => {
+      const backend = await base.api.backend(item.site);
+      fresh.set(item.key, await backend.source.stat({ site: item.site, path: item.path }));
+    }));
     return mutate(ref, (job) => {
       if (job.state === 'cancelled') return { error: fail('cancelled', 'A cancelled job can\'t be retried.') };
       job.items.forEach((item) => {
@@ -262,6 +273,11 @@ export default function createJobs(base) {
           || (item.state === 'blocked' && ['config-changed', 'config-invalid', 'parent-failed'].some((code) => item.reasons.includes(code)));
         if (!selected || !retryable) return;
         const entry = item.connectorRef === undefined ? null : job.connectorJobs[item.connectorRef];
+        const now = fresh.get(item.key);
+        if (now) {
+          item.expect = now.exists ? 'update' : 'create';
+          item.target = { etag: now.exists ? now.etag : null, exists: Boolean(now.exists) };
+        }
         if (entry?.submit === 'submitted' && item.state === 'stale-plan') {
           item.state = 'translating';
         } else {
