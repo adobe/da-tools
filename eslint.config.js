@@ -19,6 +19,9 @@ export default defineConfig([
     'dist/*',
     'da-merge/src/object_hash.js',
     'da-merge/test/mocks/da-parser-v2/*',
+    'da-translation-core/dist/*',
+    'da-translation-core/test/fixtures/*',
+    'da-translation-core/test/fixtures/**/*',
   ]),
   {
     languageOptions: {
@@ -80,5 +83,26 @@ export default defineConfig([
     rules: {
       'no-restricted-globals': ['error', 'window', 'document', 'Node', 'DOMParser', 'fetch'],
     },
+  },
+  {
+    files: ['da-translation-core/src/**/*.js'],
+    rules: {
+      'no-restricted-globals': ['error', 'window', 'document', 'Node', 'DOMParser', 'fetch'],
+    },
+  },
+  {
+    files: ['da-translation-core/test/**/*.js'],
+    languageOptions: { globals: { ...globals.mocha } },
+    rules: {
+      'max-len': 0,
+      'no-script-url': 0,
+      'object-curly-newline': 0,
+      'object-property-newline': 0,
+      'no-use-before-define': 0,
+    },
+  },
+  {
+    files: ['da-translation-core/src/backend/md5.js'],
+    rules: { 'no-bitwise': 0 },
   },
 ]);
