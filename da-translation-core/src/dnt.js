@@ -1,0 +1,62 @@
+export const DNT_CLASS = 'dnt-text';
+const TOKEN = '\\{\\{[^{}]+\\}\\}';
+const TEXT = 3;
+const ELEMENT = 1;
+const SKIPPED = new Set(['SCRIPT', 'STYLE']);
+
+const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+export function serialize(doc) {
+  if (doc.sourceShape?.html === false && !doc.head?.childNodes.length) return doc.body.outerHTML;
+  const doctype = doc.sourceShape?.doctype ? '<!DOCTYPE html>\n' : '';
+  return `${doctype}${doc.documentElement.outerHTML}`;
+}
+
+function textNodes(root, found = []) {
+  [...root.childNodes].forEach((node) => {
+    if (node.nodeType === TEXT) found.push(node);
+    else if (node.nodeType === ELEMENT && node.getAttribute('translate') !== 'no'
+      && !SKIPPED.has(node.nodeName)) textNodes(node, found);
+  });
+  return found;
+}
+
+function wrapMatches(doc, pattern) {
+  textNodes(doc.body).forEach((node) => {
+    const parts = node.nodeValue.split(pattern);
+    if (parts.length === 1) return;
+    const parent = node.parentNode;
+    parts.forEach((part, index) => {
+      if (!part) return;
+      if (index % 2) {
+        const span = doc.createElement('span');
+        span.setAttribute('class', DNT_CLASS);
+        span.setAttribute('translate', 'no');
+        span.textContent = part;
+        parent.insertBefore(span, node);
+      } else {
+        parent.insertBefore(doc.createTextNode(part), node);
+      }
+    });
+    parent.removeChild(node);
+  });
+}
+
+export function applyDnt({ merge, html, rules = [] }) {
+  const doc = merge.parse(html);
+  const literals = [...new Set(rules.filter(Boolean))].sort((a, b) => b.length - a.length).map(escape);
+  const pattern = new RegExp(`(${[...literals, TOKEN].join('|')})`, 'g');
+  doc.querySelectorAll('code, body > .da-metadata').forEach((el) => el.setAttribute('translate', 'no'));
+  wrapMatches(doc, pattern);
+  return serialize(doc);
+}
+
+export function restoreDnt({ merge, html }) {
+  const doc = merge.parse(html);
+  doc.querySelectorAll(`.${DNT_CLASS}`).forEach((span) => {
+    span.parentNode.insertBefore(doc.createTextNode(span.textContent), span);
+    span.parentNode.removeChild(span);
+  });
+  doc.querySelectorAll('[translate="no"]').forEach((el) => el.removeAttribute('translate'));
+  return serialize(doc);
+}
