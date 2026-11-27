@@ -22,7 +22,8 @@ export default function createBrowserRuntime({ document, loadTimeoutMs = LOAD_TI
   const view = document.defaultView;
 
   async function createSandbox({ url, folder, integrity }) {
-    const hashes = await Promise.all(inlineScripts({ url, integrity }).map((text) => hashOf(view.crypto, text)));
+    const scripts = inlineScripts({ url, integrity });
+    const hashes = await Promise.all(scripts.map((text) => hashOf(view.crypto, text)));
     const csp = buildCsp({ folder, hashes });
     const frame = document.createElement('iframe');
     frame.setAttribute('sandbox', 'allow-scripts');

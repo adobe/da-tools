@@ -203,7 +203,13 @@ export default function createConnectorHost({
     const manifest = loaded.connectors[connector];
     if (!manifest) return fail('connector-unavailable', `The gateway has no connector ${connector}.`);
     const context = {
-      manifest, scope, vendorSession, assets, warnings: [], gatewayErrors: [], deadline: clock() + limit,
+      manifest,
+      scope,
+      vendorSession,
+      assets,
+      warnings: [],
+      gatewayErrors: [],
+      deadline: clock() + limit,
     };
     let sandbox;
     try {
@@ -232,7 +238,10 @@ export default function createConnectorHost({
     const { result } = outcome;
     if (isObject(result) && result.error) {
       return {
-        ok: false, error: result.error, warnings: context.warnings, gatewayErrors: context.gatewayErrors,
+        ok: false,
+        error: result.error,
+        warnings: context.warnings,
+        gatewayErrors: context.gatewayErrors,
       };
     }
     const oversized = isObject(result) && result.state !== undefined

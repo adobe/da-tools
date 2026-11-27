@@ -113,7 +113,7 @@ const answer = await connectors.call({
 });
 ```
 
-`call` returns `{ ok: true, result, warnings }` or `{ ok: false, error }`. The scope is set by the caller, never by the connector. Manifests come from `GET {gateway}/connectors`. Each connector runs with the version and integrity from its manifest.
+`call` returns `{ ok: true, result, warnings, gatewayErrors }` or `{ ok: false, error, warnings, gatewayErrors }`. `gatewayErrors` lists every gateway refusal during the call as `{ code, status, message, retryAfter?, outcome }`, where `outcome` is `outcomeFor(code)` (`{ state, reason }`), whatever the connector returned. The scope is set by the caller, never by the connector. Manifests come from `GET {gateway}/connectors`. Each connector runs with the version and integrity from its manifest.
 
 | Option | Default | Meaning |
 |---|---|---|

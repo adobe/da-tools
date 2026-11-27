@@ -231,7 +231,10 @@ describe('api', () => {
     expect(result).to.include({ ok: true, partial: true });
     expect(result.sites).to.deep.equal(['old']);
     const rejected = createFakeDa({ sites: { old: {} } });
-    rejected.state.fail = (url) => { if (url.origin === 'https://admin.da.live') throw new Error('offline'); return null; };
+    rejected.state.fail = (url) => {
+      if (url.origin === 'https://admin.da.live') throw new Error('offline');
+      return null;
+    };
     expect(await createApi({ org: 'org', fetch: rejected.fetch }).listSites()).to.include({ partial: true });
     const full = createFakeDa({ sites: { old: {} } });
     expect(await createApi({ org: 'org', fetch: full.fetch }).listSites()).to.include({ partial: false });

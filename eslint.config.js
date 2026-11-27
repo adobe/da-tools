@@ -99,6 +99,7 @@ export default defineConfig([
       'object-curly-newline': 0,
       'object-property-newline': 0,
       'no-use-before-define': 0,
+      'import/no-extraneous-dependencies': ['error', { devDependencies: true }],
     },
   },
   {
