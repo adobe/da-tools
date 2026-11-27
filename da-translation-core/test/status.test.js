@@ -142,6 +142,20 @@ describe('status for copy relationships', () => {
     expect(result.actions.find((action) => action.action === 'resume').enabled).to.equal(true);
   });
 
+  it('lists actions by the modes of the relationship', async () => {
+    da.seed('global', SRC, page('One'));
+    const names = (result) => result.actions.map((action) => action.action);
+    const uk = await core.status('global', UK);
+    expect(names(uk)).to.not.include('translate');
+    expect(uk.actions.find((action) => action.action === 'copy').enabled).to.equal(true);
+    const de = await core.status('global', DE);
+    expect(names(de)).to.include('translate');
+    const copy = de.actions.find((action) => action.action === 'copy');
+    expect(copy).to.deep.include({ enabled: false });
+    expect(copy.reasons).to.include('mode-not-allowed');
+    expect(de.actions.find((action) => action.action === 'translate')).to.deep.include({ enabled: true, reasons: [] });
+  });
+
   it('is pending-review when the target holds open review markup', async () => {
     const source = page('One');
     da.seed('global', SRC, source);

@@ -98,18 +98,25 @@ export const actionsFor = ({
   const suspended = relationState === 'suspended';
   const copied = relationState === 'copied';
   const hasSource = Boolean(source?.exists);
+  const allowed = (mode) => !location.source || location.modes.includes(mode);
+  const base = {
+    enabled: Boolean(location.source) && !suspended && writable && hasSource && !redacted,
+    reasons: [
+      ...(suspended ? ['target-suspended'] : []),
+      ...(location.source && !writable ? ['forbidden-target'] : []),
+      ...(location.source && !redacted && !hasSource ? ['source-missing'] : []),
+      ...(redacted ? ['source-not-readable'] : []),
+    ],
+    destructive,
+  };
+  const forMode = (action, mode) => (allowed(mode)
+    ? { action, ...base }
+    : {
+      action, enabled: false, reasons: ['mode-not-allowed'], destructive: false,
+    });
   return [
-    {
-      action: 'copy',
-      enabled: Boolean(location.source) && !suspended && writable && hasSource && !redacted,
-      reasons: [
-        ...(suspended ? ['target-suspended'] : []),
-        ...(location.source && !writable ? ['forbidden-target'] : []),
-        ...(location.source && !redacted && !hasSource ? ['source-missing'] : []),
-        ...(redacted ? ['source-not-readable'] : []),
-      ],
-      destructive,
-    },
+    forMode('copy', 'copy'),
+    ...(location.modes.includes('translate') ? [forMode('translate', 'translate')] : []),
     {
       action: 'suspend', enabled: copied && writable, reasons: [], destructive: false,
     },

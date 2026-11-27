@@ -62,7 +62,7 @@ export default function createHelix5({
       headers: writeHeaders({ contentType, ifMatch, ifNoneMatch }),
       body,
     });
-    return { ok: response.ok, status: response.status, etag: response.headers.get('etag') };
+    return { ok: response.ok, status: response.status, etag: strong(response.headers.get('etag')) };
   }
 
   async function remove({ site, path }) {
