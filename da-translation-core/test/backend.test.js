@@ -217,6 +217,19 @@ describe('api', () => {
     expect(result.sites).to.have.members(['old', 'fresh']);
   });
 
+  it('marks the listing partial when one backend fails', async () => {
+    const da = createFakeDa({ sites: { old: {}, fresh: { hlx6: true } } });
+    da.state.fail = (url) => (url.origin === 'https://api.aem.live' ? new Response('', { status: 500 }) : null);
+    const result = await createApi({ org: 'org', fetch: da.fetch }).listSites();
+    expect(result).to.include({ ok: true, partial: true });
+    expect(result.sites).to.deep.equal(['old']);
+    const rejected = createFakeDa({ sites: { old: {} } });
+    rejected.state.fail = (url) => { if (url.origin === 'https://admin.da.live') throw new Error('offline'); return null; };
+    expect(await createApi({ org: 'org', fetch: rejected.fetch }).listSites()).to.include({ partial: true });
+    const full = createFakeDa({ sites: { old: {} } });
+    expect(await createApi({ org: 'org', fetch: full.fetch }).listSites()).to.include({ partial: false });
+  });
+
   it('reports a failed listing', async () => {
     const api = createApi({ org: 'org', fetch: async () => new Response('', { status: 403 }) });
     expect(await api.listSites()).to.include({ ok: false, status: 403 });

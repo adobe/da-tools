@@ -79,7 +79,9 @@ export default function createApi({
       return { ok: false, status: answers.find((answer) => answer.status)?.status ?? 0, sites: [] };
     }
     const sites = [...new Set(good.flatMap((answer) => answer.names).filter(visible))];
-    return { ok: true, status: 200, sites };
+    return {
+      ok: true, status: 200, partial: good.length < 2, sites,
+    };
   }
 
   return { backend, listSites };

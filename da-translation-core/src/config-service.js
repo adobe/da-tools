@@ -229,7 +229,7 @@ export default function createConfigService({ api, getManifests = async () => nu
             });
           }
         }
-        return { model: buildModel({ sites: rowsBySite }), partial: !listed.ok };
+        return { model: buildModel({ sites: rowsBySite }), partial: !listed.ok || Boolean(listed.partial) };
       })();
     }
     return discovered;
