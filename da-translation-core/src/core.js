@@ -160,7 +160,10 @@ export default function createCore({
       resolveSubmission: notImplemented('jobs.resolveSubmission'),
     },
     diffSummary: guard(diffSummary),
-    clearCache: () => config.clear(),
+    clearCache: () => {
+      config.clear();
+      statusService.clear();
+    },
     parser,
     connectors,
     constants: { TRANSLATION_FILE },

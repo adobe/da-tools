@@ -510,9 +510,14 @@ describe('statusMany', () => {
     expect(result.stale).to.equal(3);
   });
 
-  it('redacts cached source facts when the source location is unresolved', async () => {
+  it('redacts cached source facts when the user cannot read the source location', async () => {
     await (await core.statusMany('global:/uk', { folder: '/uk' })).done;
     expect((await core.statusMany('global:/uk', { folder: '/uk' })).items[0].source).to.not.equal(null);
+    da.deny('global', '/en', { read: false });
+    const fresh = await makeCore(da);
+    const result = await fresh.statusMany('global:/uk', { paths: ['/uk/a.html'], refresh: 'none' });
+    expect(result.items[0]).to.include({ sync: 'unknown', source: null });
+    expect(result.items[0].reasons).to.deep.equal(['source-not-readable']);
   });
 
   it('fails for an unknown location', async () => {

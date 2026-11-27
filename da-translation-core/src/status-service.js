@@ -195,9 +195,24 @@ export default function createStatusService({
     }).then((result) => (result.ok ? ok(result.status) : result));
   }
 
-  function fromEntry(model, location, site, path, entry, stale) {
+  const readable = new Map();
+
+  function sourceReadable(model, location) {
+    if (!location.source || !location.resolved) return Promise.resolve(!location.source);
+    if (!readable.has(location.id)) {
+      const source = model.locations.get(location.source);
+      readable.set(location.id, (async () => {
+        const backend = await api.backend(source.site);
+        const access = await backend.permissions({ site: source.site, path: source.path });
+        return !(access.known && !access.read);
+      })().catch(() => true));
+    }
+    return readable.get(location.id);
+  }
+
+  function fromEntry(model, location, site, path, entry, stale, canReadSource) {
     const sourceRef = location.source ? sourcePage(model, site, path) : null;
-    const redacted = Boolean(location.source) && !location.resolved;
+    const redacted = Boolean(location.source) && !canReadSource;
     const writable = true;
     const reasons = redacted ? ['source-not-readable'] : [...(SYNC_REASONS[entry.sync] ?? [])];
     const exists = entry.relationState !== 'not-created';
@@ -330,6 +345,7 @@ export default function createStatusService({
     const found = paths
       ? await lastModifiedFor(model, location, paths)
       : (await listing(model, location, folder ?? location.path)).pages;
+    const canReadSource = await sourceReadable(model, location);
     const staleSet = new Set();
     const items = [...found.entries()].map(([path, info]) => {
       const entry = known[path];
@@ -337,7 +353,7 @@ export default function createStatusService({
         || second(entry.srcLM) !== second(info.srcLM);
       if (changed || refresh === 'all') staleSet.add(path);
       if (!entry) return placeholder(location, site, path, info.targetListed);
-      return fromEntry(model, location, site, path, entry, changed);
+      return fromEntry(model, location, site, path, entry, changed, canReadSource);
     });
     const stalePaths = [...staleSet];
     let done = Promise.resolve([]);
@@ -361,6 +377,6 @@ export default function createStatusService({
   };
 
   return {
-    status, statusMany, onStatus, indexStore,
+    status, statusMany, onStatus, indexStore, clear: () => readable.clear(),
   };
 }
