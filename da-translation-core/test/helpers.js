@@ -84,6 +84,12 @@ export function createFakeDa({ org = 'org', sites = {}, pageSize = 0 } = {}) {
 
   const hasPage = (site, aemPath) => store.has(key(site, aemPath.endsWith('/') ? `${aemPath}index.html` : `${aemPath}.html`));
 
+  const published = (site, aemPath, side) => {
+    const at = state.published?.[`${site}${aemPath}`]?.[side];
+    if (at) return { status: 200, lastModified: new Date(at).toISOString() };
+    return { status: side === 'preview' && hasPage(site, aemPath) ? 200 : 404 };
+  };
+
   const allowed = (site, path, action) => !denied.some((rule) => rule.site === site
     && (path === rule.prefix || path.startsWith(rule.prefix))
     && rule[action] === false);
@@ -179,8 +185,8 @@ export function createFakeDa({ org = 'org', sites = {}, pageSize = 0 } = {}) {
       const aemPath = decodeURIComponent(url.pathname.slice(url.pathname.indexOf('/status') + '/status'.length)) || '/';
       const writable = allowed(site, path, 'write');
       return respond(200, JSON.stringify({
-        preview: { status: hasPage(site, aemPath) ? 200 : 404, permissions: writable ? ['read', 'write'] : ['read'] },
-        live: { status: 404 },
+        preview: { ...published(site, aemPath, 'preview'), permissions: writable ? ['read', 'write'] : ['read'] },
+        live: published(site, aemPath, 'live'),
       }));
     }
     const entry = store.get(key(site, path));
@@ -216,7 +222,7 @@ export function createFakeDa({ org = 'org', sites = {}, pageSize = 0 } = {}) {
       if (route === 'status') {
         const aemPath = decodeURIComponent(url.pathname.slice(url.pathname.indexOf('/main') + '/main'.length)) || '/';
         return respond(200, JSON.stringify({
-          preview: { status: hasPage(site, aemPath) ? 200 : 404 }, live: { status: 404 },
+          preview: published(site, aemPath, 'preview'), live: published(site, aemPath, 'live'),
         }));
       }
       return respond(200, '');

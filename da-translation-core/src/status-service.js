@@ -19,6 +19,7 @@ import {
 import { siteOf } from './paths.js';
 
 const CONCURRENCY = 4;
+const PUBLISH_TTL_MS = 5 * 60 * 1000;
 
 async function pool(items, limit, fn) {
   const results = new Array(items.length);
@@ -189,7 +190,9 @@ export default function createStatusService({
       const result = await live(model, location, site, path, { lastCopy });
       if (!result.ok) return result;
       await writeIndex(site, location, {
-        [path]: entryFromStatus(result.status, { source: result.source, target: result.target }),
+        [path]: entryFromStatus(result.status, {
+          source: result.source, target: result.target, publishCheckedAt: clock(),
+        }),
       });
       return ok({ status: result.status });
     }).then((result) => (result.ok ? ok(result.status) : result));
@@ -322,12 +325,30 @@ export default function createStatusService({
     const entries = {};
     const items = [];
     await pool(paths, CONCURRENCY, async (path) => {
-      const result = await live(model, location, location.site, path, { withPublish: false }).catch((error) => fail('backend-error', error.message));
+      const result = await live(model, location, location.site, path, { withPublish: true }).catch((error) => fail('backend-error', error.message));
       if (!result.ok) return;
       entries[path] = entryFromStatus(result.status, {
-        source: result.source, target: result.target,
+        source: result.source, target: result.target, publishCheckedAt: clock(),
       });
       items.push(result.status);
+    });
+    await writeIndex(location.site, location, entries);
+    return items;
+  }
+
+  async function refreshPublish(model, location, paths, known, canReadSource) {
+    const entries = {};
+    const items = [];
+    const backend = await api.backend(location.site);
+    await pool(paths, CONCURRENCY, async (path) => {
+      const aem = await backend.aem.status({ site: location.site, path }).catch(() => ({ ok: false }));
+      if (!aem.ok) return;
+      const publish = {
+        preview: publishState(aem.preview, known[path].tgtLM),
+        live: publishState(aem.live, known[path].tgtLM),
+      };
+      entries[path] = { ...known[path], publish, publishCheckedAt: clock() };
+      items.push(fromEntry(model, location, location.site, path, entries[path], false, canReadSource));
     });
     await writeIndex(location.site, location, entries);
     return items;
@@ -356,9 +377,15 @@ export default function createStatusService({
       return fromEntry(model, location, site, path, entry, changed, canReadSource);
     });
     const stalePaths = [...staleSet];
+    const publishPaths = [...found.keys()].filter((path) => !staleSet.has(path) && known[path]
+      && known[path].relationState !== 'not-created'
+      && clock() - (known[path].publishCheckedAt ?? 0) > PUBLISH_TTL_MS);
     let done = Promise.resolve([]);
-    if (refresh !== 'none' && stalePaths.length) {
-      done = refreshPaths(model, location, stalePaths)
+    if (refresh !== 'none' && (stalePaths.length || publishPaths.length)) {
+      done = Promise.all([
+        stalePaths.length ? refreshPaths(model, location, stalePaths) : [],
+        publishPaths.length ? refreshPublish(model, location, publishPaths, known, canReadSource) : [],
+      ]).then(([one, two]) => [...one, ...two])
         .then((fresh) => {
           emit({ locationId, items: fresh });
           return fresh;

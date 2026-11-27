@@ -538,6 +538,27 @@ describe('statusMany', () => {
     expect((await core.statusMany('global:/nope')).error.code).to.equal('config-invalid');
   });
 
+  it('refreshes publish state in bulk once it is older than five minutes', async () => {
+    const clock = { now: 1700000000000 };
+    const timed = await makeCore(da, { clock: () => clock.now });
+    await (await timed.statusMany('global:/uk', { folder: '/uk' })).done;
+    const index = () => JSON.parse(da.read('global', indexPath('/uk'))).status['/uk/a.html'];
+    expect(index().publish).to.deep.equal({ preview: 'unknown', live: 'none' });
+    expect(index().publishCheckedAt).to.equal(clock.now);
+    da.state.published = { 'global/uk/a': { live: 1900000000000 } };
+    const fresh = await timed.statusMany('global:/uk', { folder: '/uk' });
+    expect(fresh.stale).to.equal(0);
+    await fresh.done;
+    expect(index().publish.live).to.equal('none');
+    clock.now += 6 * 60 * 1000;
+    const later = await timed.statusMany('global:/uk', { folder: '/uk' });
+    expect(later.stale).to.equal(0);
+    expect(await later.done).to.have.length(2);
+    expect(index().publish.live).to.equal('current');
+    expect(index().publishCheckedAt).to.equal(clock.now);
+    expect(index().sync).to.equal('current');
+  });
+
   it('keeps going when a listener throws', async () => {
     core.onStatus(() => { throw new Error('boom'); });
     const result = await core.statusMany('global:/uk', { folder: '/uk' });
