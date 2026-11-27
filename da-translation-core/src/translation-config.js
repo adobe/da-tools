@@ -51,10 +51,19 @@ export function parseTranslationSheet(sheet) {
   };
 }
 
+const normalizers = {
+  routing: (row) => ({
+    ...row, language: row.language === '*' ? '*' : (parseLanguage(row.language)?.tag ?? row.language),
+  }),
+  context: (row) => ({ ...row, path: row.path && !row.path.startsWith('/') ? `/${row.path}` : row.path }),
+};
+
 export function toTranslationSheet({ use, ...tables }) {
   if (use) return { names: ['use'], tabs: { use: [{ site: String(use).trim().toLowerCase() }] } };
   const tabs = Object.fromEntries(Object.entries(TABLES)
-    .map(([name, columns]) => [name, pick(tables[name], columns)]));
+    .map(([name, columns]) => [
+      name, pick(tables[name], columns).map(normalizers[name] ?? ((row) => row)),
+    ]));
   const names = Object.keys(TABLES).filter((name) => tabs[name].length);
   return { names: names.length ? names : ['connectors'], tabs };
 }

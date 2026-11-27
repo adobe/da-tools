@@ -395,6 +395,19 @@ describe('translation read and write', () => {
     expect(JSON.parse(saved.credentials.data[0].sealed)).to.deep.equal({ kid: '1', iv: 'a', ct: 'b' });
   });
 
+  it('canonicalizes routing languages and gives context paths a leading slash', async () => {
+    const da = world();
+    const core = await makeCore(da);
+    await core.translation.write({ site: 'shared' }, {
+      connectors: [{ id: 'sample' }],
+      routing: [{ language: 'de-at', connector: 'sample' }, { language: '*', connector: 'sample' }],
+      context: [{ connector: 'sample', name: 'brief', path: 'briefs/campaign.json' }],
+    }, { etag: null });
+    const saved = JSON.parse(da.read('shared', TRANS));
+    expect(saved.routing.data.map((row) => row.language)).to.deep.equal(['de-AT', '*']);
+    expect(saved.context.data[0].path).to.equal('/briefs/campaign.json');
+  });
+
   it('writes a pointer, and refuses a self pointer or an unknown table', async () => {
     const da = world();
     const core = await makeCore(da);
@@ -441,6 +454,14 @@ describe('tree and location', () => {
     const result = await (await makeCore(da)).tree('brand');
     expect(result.partial).to.equal(true);
     expect(result.locations.map((entry) => entry.id)).to.have.members(['brand:/', 'global:/en', 'global:/de']);
+  });
+
+  it('marks the tree partial when only one backend site list fails', async () => {
+    const da = world();
+    da.state.fail = (url) => (url.origin === 'https://api.aem.live' && url.pathname === '/org/source/' ? new Response('', { status: 500 }) : null);
+    const result = await (await makeCore(da)).tree();
+    expect(result.partial).to.equal(true);
+    expect(result.locations.map((entry) => entry.id)).to.include('global:/de');
   });
 
   it('finds the location of a page, or null, and lists its targets', async () => {

@@ -133,7 +133,10 @@ export function createFakeDa({ org = 'org', sites = {}, pageSize = 0 } = {}) {
         };
       });
       const next = pageSize && start + pageSize < all.length ? String(start + pageSize) : null;
-      return respond(200, JSON.stringify(items), next ? { 'da-continuation-token': next } : {});
+      return respond(200, JSON.stringify(items), {
+        ...(next ? { 'da-continuation-token': next } : {}),
+        ...actionsHeader(allowed(site, folder, 'write')),
+      });
     }
     const entry = store.get(key(site, path));
     if (method === 'GET' || method === 'HEAD') {

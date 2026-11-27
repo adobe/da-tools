@@ -534,6 +534,22 @@ describe('statusMany', () => {
     expect(result.items[0].reasons).to.deep.equal(['source-not-readable']);
   });
 
+  it('redacts cached source facts when the permission check fails or cannot tell', async () => {
+    await (await core.statusMany('global:/uk', { folder: '/uk' })).done;
+    const silent = await makeCore(da);
+    da.state.fail = (url) => (url.pathname.startsWith('/list/org/global/en') ? new Response('[]') : null);
+    const unknown = await silent.statusMany('global:/uk', { paths: ['/uk/a.html'], refresh: 'none' });
+    expect(unknown.items[0]).to.include({ sync: 'unknown', source: null });
+    const broken = await makeCore(da);
+    da.state.fail = (url) => {
+      if (url.pathname.startsWith('/list/org/global/en')) throw new Error('offline');
+      return null;
+    };
+    const thrown = await broken.statusMany('global:/uk', { paths: ['/uk/a.html'], refresh: 'none' });
+    expect(thrown.items[0]).to.include({ sync: 'unknown', source: null });
+    expect(thrown.items[0].reasons).to.deep.equal(['source-not-readable']);
+  });
+
   it('fails for an unknown location', async () => {
     expect((await core.statusMany('global:/nope')).error.code).to.equal('config-invalid');
   });

@@ -96,7 +96,10 @@ export default function createHelix5({
   }
 
   async function permissions({ site, path }) {
-    const response = await fetch(sourceUrl(site, path), { method: 'HEAD', cache: 'no-store' });
+    const folder = !/\.[A-Za-z0-9]+$/.test(path);
+    const response = folder
+      ? await fetch(`${daAdmin}/list/${org}/${site}${encodePath(path === '/' ? '' : path)}`, { cache: 'no-store' })
+      : await fetch(sourceUrl(site, path), { method: 'HEAD', cache: 'no-store' });
     const actions = parseActions(response.headers.get('x-da-actions'));
     if (response.status === 403) return { known: true, read: false, write: false };
     return actions ? { known: true, ...actions } : { known: false };

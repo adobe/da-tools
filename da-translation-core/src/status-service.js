@@ -207,8 +207,8 @@ export default function createStatusService({
       readable.set(location.id, (async () => {
         const backend = await api.backend(source.site);
         const access = await backend.permissions({ site: source.site, path: source.path });
-        return !(access.known && !access.read);
-      })().catch(() => true));
+        return access.known === true && access.read === true;
+      })().catch(() => false));
     }
     return readable.get(location.id);
   }
@@ -341,7 +341,8 @@ export default function createStatusService({
     const items = [];
     const backend = await api.backend(location.site);
     await pool(paths, CONCURRENCY, async (path) => {
-      const aem = await backend.aem.status({ site: location.site, path }).catch(() => ({ ok: false }));
+      const aem = await backend.aem.status({ site: location.site, path })
+        .catch(() => ({ ok: false }));
       if (!aem.ok) return;
       const publish = {
         preview: publishState(aem.preview, known[path].tgtLM),
@@ -384,7 +385,8 @@ export default function createStatusService({
     if (refresh !== 'none' && (stalePaths.length || publishPaths.length)) {
       done = Promise.all([
         stalePaths.length ? refreshPaths(model, location, stalePaths) : [],
-        publishPaths.length ? refreshPublish(model, location, publishPaths, known, canReadSource) : [],
+        publishPaths.length
+          ? refreshPublish(model, location, publishPaths, known, canReadSource) : [],
       ]).then(([one, two]) => [...one, ...two])
         .then((fresh) => {
           emit({ locationId, items: fresh });
