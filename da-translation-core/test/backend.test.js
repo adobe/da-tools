@@ -41,6 +41,13 @@ describe('Helix 5 backend', () => {
     expect(result.etag).to.equal(`"${md5(html)}"`);
   });
 
+  it('ignores a weak ETag and computes the strong MD5 instead', async () => {
+    da.state.etagOnGet = true;
+    da.state.weakEtag = true;
+    expect((await backend.source.get({ site: 's', path: '/en/index.html' })).etag).to.equal(`"${md5(html)}"`);
+    expect((await backend.source.stat({ site: 's', path: '/en/index.html' })).etag).to.equal(`"${md5(html)}"`);
+  });
+
   it('reports a missing page and a forbidden page', async () => {
     expect(await backend.source.get({ site: 's', path: '/nope.html' })).to.include({ exists: false, status: 404 });
     da.deny('s', '/secret', { read: false });

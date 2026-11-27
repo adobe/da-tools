@@ -136,7 +136,7 @@ export function createFakeDa({ org = 'org', sites = {}, pageSize = 0 } = {}) {
       const headers = {
         ...actionsHeader(allowed(site, path, 'write')),
         'last-modified': new Date(entry.lm).toUTCString(),
-        ...(state.etagOnGet ? { etag: entry.etag } : {}),
+        ...(state.etagOnGet ? { etag: state.weakEtag ? `W/${entry.etag}` : entry.etag } : {}),
       };
       return respond(200, method === 'HEAD' ? '' : entry.body, headers);
     }

@@ -16,6 +16,8 @@ import {
 
 const CONTINUATION = 'da-continuation-token';
 
+const strong = (etag) => (etag && !etag.startsWith('W/') ? etag : null);
+
 const lastModifiedOf = (response) => {
   const value = response.headers.get('last-modified');
   return value ? Date.parse(value) : null;
@@ -31,7 +33,7 @@ export default function createHelix5({
     ok: response.ok,
     status: response.status,
     exists: response.ok,
-    etag: response.headers.get('etag'),
+    etag: strong(response.headers.get('etag')),
     lastModified: lastModifiedOf(response),
     actions: parseActions(response.headers.get('x-da-actions')),
   });
