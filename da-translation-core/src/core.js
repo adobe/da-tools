@@ -57,14 +57,14 @@ export default function createCore({
   const backends = api ?? createApi({
     org, fetch, hlx6, ...origins,
   });
-  let manifests = null;
-  const config = createConfigService({ org, api: backends, getManifests: () => manifests });
+  const getManifests = async () => {
+    const loaded = await connectors?.manifests?.().catch(() => null);
+    return loaded?.ok ? loaded.connectors : null;
+  };
+  const config = createConfigService({ api: backends, getManifests });
   const statusService = createStatusService({
     org, api: backends, config, merge, canonicalize: toCanonical, clock, log, jobs: jobsProvider,
   });
-  connectors?.manifests?.().then((result) => {
-    if (result.ok) manifests = result.connectors;
-  }).catch(() => {});
 
   const gatewayUrl = gateway?.replace(/\/+$/, '');
 

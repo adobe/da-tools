@@ -30,7 +30,7 @@ const metaVersion = (sheet) => {
   return row ? Number(row.value) : CONFIG_VERSION;
 };
 
-export default function createConfigService({ api, getManifests = () => null }) {
+export default function createConfigService({ api, getManifests = async () => null }) {
   const sites = new Map();
   const translations = new Map();
   let discovered = null;
@@ -133,7 +133,7 @@ export default function createConfigService({ api, getManifests = () => null }) 
     const out = [];
     const effective = await effectiveTranslation(site);
     effective.issues?.filter((entry) => entry.level === 'warning').forEach((entry) => out.push(entry));
-    const manifests = getManifests();
+    const manifests = await getManifests();
     [...model.locations.values()]
       .filter((location) => location.site === site && location.valid && location.modes.includes('translate'))
       .forEach((location) => out.push(...checkTranslation({ location, effective, manifests })));

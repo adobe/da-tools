@@ -197,10 +197,9 @@ describe('translation checks in config.read', () => {
   it('reports secret-missing when the connector manifest requires a credential', async () => {
     const da = world();
     const connectors = {
-      manifests: async () => ({ ok: true, connectors: { sample: { credentials: [{ name: 'apiKey', required: true }] } } }),
+      manifests: async () => new Promise((resolve) => { setTimeout(() => resolve({ ok: true, connectors: { sample: { credentials: [{ name: 'apiKey', required: true }] } } }), 5); }),
     };
     const core = await makeCore(da, { connectors });
-    await new Promise((resolve) => { setTimeout(resolve, 0); });
     const result = await core.config.read('global');
     expect(result.issues.map((item) => item.code)).to.include('secret-missing');
   });
