@@ -32,7 +32,7 @@ const merge = new DaMerge({
 
 const core = createCore({
   org: 'my-org',
-  fetch: fetchFromToken(token),
+  fetch: fetchFromToken(token, { gateway: 'https://gateway.example.com' }),
   merge,
   canonicalize,
   connectors,
@@ -55,7 +55,7 @@ const core = createCore({
 | `jobs` | no | `{ find({ site, path }) }`: the in-flight job for a page. Until the job engine exists, this is how a page shows `translating`. |
 | `clock`, `log` | no | For tests and observability. |
 
-`fetchFromToken(token, { origins })` adds the IMS token to DA admin, AEM admin (Helix 5 and 6) only. `fetchFromSdk(actions)` wraps `actions.daFetch`.
+`fetchFromToken(token, { gateway, origins })` adds the IMS token to DA admin, AEM admin (Helix 5 and 6), and the gateway origin. Pass `gateway` so core and the connector host can call the gateway. It sends the token nowhere else. `fetchFromSdk(actions)` wraps `actions.daFetch`.
 
 ## API
 
@@ -101,7 +101,7 @@ import { createConnectorHost, createBrowserRuntime } from '@adobe/da-translation
 const connectors = createConnectorHost({
   org: 'my-org',
   gateway: 'https://gateway.example.com',
-  fetch: fetchFromToken(token),
+  fetch: fetchFromToken(token, { gateway: 'https://gateway.example.com' }),
   runtime: createBrowserRuntime({ document }),
 });
 

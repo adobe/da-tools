@@ -256,6 +256,20 @@ describe('auth adapters', () => {
     expect(seen[2].headers.get('authorization')).to.equal(null);
   });
 
+  it('authenticates the gateway origin when it is given', async () => {
+    const seen = [];
+    const base = async (url, init) => {
+      seen.push(new Headers(init?.headers));
+      return new Response('');
+    };
+    const authed = fetchFromToken('tkn', { fetch: base, gateway: 'https://gw.example.com/dev/' });
+    await authed('https://gw.example.com/egress', { method: 'POST' });
+    await authed('https://other.example.com/x', {});
+    expect(seen[0].get('authorization')).to.equal('Bearer tkn');
+    expect(seen[0].get('x-content-source-authorization')).to.equal(null);
+    expect(seen[1].get('authorization')).to.equal(null);
+  });
+
   it('wraps the SDK daFetch', async () => {
     const calls = [];
     const daFetch = async (url, init) => {

@@ -14,9 +14,9 @@ import { DA_ADMIN, HLX_ADMIN, AEM_API } from './backend/http.js';
 const PRIVILEGED = [HLX_ADMIN, AEM_API];
 
 export function fetchFromToken(token, {
-  fetch = globalThis.fetch?.bind(globalThis), origins = [DA_ADMIN, HLX_ADMIN, AEM_API],
+  fetch = globalThis.fetch?.bind(globalThis), origins = [DA_ADMIN, HLX_ADMIN, AEM_API], gateway,
 } = {}) {
-  const allowed = new Set(origins);
+  const allowed = new Set([...origins, ...(gateway ? [new URL(gateway).origin] : [])]);
   const privileged = new Set(PRIVILEGED);
   return (url, init = {}) => {
     const { origin } = new URL(typeof url === 'string' ? url : url.url);
