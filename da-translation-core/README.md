@@ -2,7 +2,7 @@
 
 The core library for DA localization (MSM and translation). It reads and validates relationship config, resolves the tree, computes page status, and hosts translation connectors in a sandboxed iframe.
 
-This release (C1) has config, tree, status, the backend layer, and the browser connector host. Plan, execute, and jobs are not built yet: those methods exist and return `{ ok: false, error: { code: 'not-implemented' } }`.
+It has config, tree, status, the backend layer, the browser connector host, and the plan, execute, and job engine for translate. Copy, suspend, resume, and publish actions are not built yet: `plan` returns `not-implemented` for them.
 
 It runs in the browser. Everything that does I/O is injected, so it also runs in Node and tests.
 
@@ -53,6 +53,9 @@ const core = createCore({
 | `origins` | no | `{ daAdmin, hlxAdmin, aemApi }` overrides. |
 | `hlx6` | no | `async site => boolean`, replaces the Helix 5/6 ping. |
 | `jobs` | no | `{ find({ site, path }) }`: the in-flight job for a page. Until the job engine exists, this is how a page shows `translating`. |
+| `allowlist` | no | Org names. When set, `plan` and `execute` refuse other orgs with `org-not-allowed`. |
+| `user` | no | A user id or name. Stored as `createdBy` and in leases. Without it, every advancing client counts as the creator. |
+| `sleep` | no | `ms => Promise`. Used for the 3x backoff on backend and connector errors. |
 | `clock`, `log` | no | For tests and observability. |
 
 `fetchFromToken(token, { gateway, origins })` adds the IMS token to DA admin, AEM admin (Helix 5 and 6), and the gateway origin. Pass `gateway` so core and the connector host can call the gateway. It sends the token nowhere else. `fetchFromSdk(actions)` wraps `actions.daFetch`.
@@ -79,7 +82,31 @@ Every method is async and returns `{ ok: true, ... }` or `{ ok: false, error: { 
 | `diffSummary(site, path)` | `{ summary }` from da-merge |
 | `clearCache()` | Drops the session caches |
 
-Not built yet (return `not-implemented`): `plan`, `execute`, `needsAction`, `jobs.*`, `config.detectLegacy`, `config.migrate`.
+Not built yet (return `not-implemented`): `config.migrate`.
+
+### Plans and jobs
+
+| Method | Returns |
+|---|---|
+| `config.detectLegacy(site)` | `{ legacy, sources, activeProjects, blockers, migrated }`. Detects `/.da/translate.json` (`loc-site`), active old projects, the migration marker, and write access. Org-level old config and old MSM sites are not detected. |
+| `plan(intent)` | `{ ok: true, plan }`. The intent is `{ action: 'translate', pages: [{ site, path }] \| { site, folder, recursive: true }, targets?, cascade?, conflictBehavior?, submitOptions?: { [connector]: {} }, title? }`. `plan` holds `{ id, createdAt, createdBy, intent, fingerprint, items, snapshot, summary, confirm }`. It fails with `org-not-allowed`, `legacy-config-not-migrated` (details: `{ site }`, for a site with the old loc config and no migration marker), or `not-implemented`. |
+| `execute(plan, { confirm?, onProgress?, budgetMs? })` | `{ ok: true, groupId, jobs: Job[], notStarted: [site] }`. `jobs` are the full job records (data model §7) as they stand after the first run. A ref is `{ site: job.site, jobId: job.jobId }`. It fails with `stale-plan` (the plan was edited, or a config changed since planning) and `needs-confirmation` (the plan has destructive items and `confirm` is not true). |
+| `jobs.get(ref)` | `{ ok: true, job, etag }` |
+| `jobs.list(site, { active?, archived? })` | `{ ok: true, jobs: JobSummary[] }`. A summary is `{ ref, site, jobId, groupId, parent, title, action, state, createdAt, createdBy, archivedAt, counts }`, where `counts` is the item count per state. `archived` defaults to false: archived jobs are listed only when true. |
+| `jobs.advance(ref, { budgetMs?, confirmDestructive?: [{ key, targetEtag }] })` | `{ ok: true, job, etag, leased? }`. `leased: true` means another client holds a live lease: `job` is read-only state. A finished job is returned as it is. Fails with `no-loc-write` without write access to `.da/loc/`. |
+| `jobs.retry(ref, { items? })`, `jobs.cancel(ref)`, `jobs.archive(ref, flag)`, `jobs.resolveSubmission(ref, index, 'resubmit' \| 'abandon')` | `{ ok: true, job, etag }` |
+| `needsAction({ site?, location? })` | `{ ok: true, asOf, groups: [{ id, count, byLocation }] }`. Group ids: `needsUpdate`, `needsReview`, `notCopied`, `waitingOnVendor`, `failedOrBlocked`, `notPublished`, `config`. |
+
+The flow: `plan`, show it, `execute(plan)`, then `jobs.advance(ref)` on each job until `job.state` is `done`, `done-with-issues`, or `cancelled`. `running`, `paused`, and `waiting` are active. Nothing advances by itself.
+
+Choices to know:
+- A translate job needs two kinds of advance. The first call submits to the vendor. Later calls poll the vendor, fetch finished languages, and apply them.
+- The page writes are conditional (`If-Match` or `If-None-Match: *`). A `412` re-plans the item once, then it is `stale-plan`.
+- A destructive item (an `overwrite` over local edits) waits with `needs-confirmation` at apply time. `execute` confirms only items it can apply right away. Translated results arrive in a later advance, so they need `confirmDestructive`.
+- Cascaded children of a translate item are planned as `copy` or `translate` items by their own relationship. Cascades into another site become follow-up jobs, created by whoever advances the parent job.
+- The lease lasts 2 minutes. Before every connector call, the client renews it when less than the call timeout plus 30 s is left.
+- Do-not-translate: `dnt-content-rules`, placeholder tokens (`{{key}}`), `code`, and the metadata block are marked `translate="no"` before submit and restored from the returned HTML. `dnt-sheet-rules`, `custom-doc-rules`, icons, alt text, and link rewriting are not applied yet.
+- `html` items only. Asset and external items, and context files, are not sent.
 
 ### Status and the index
 

@@ -12,7 +12,6 @@
 import { LOC_MARKERS, withMetadataRow } from '@adobe/da-merge';
 import { fail, ok } from '../codes.js';
 import { applyDnt, restoreDnt } from '../dnt.js';
-import { fingerprint } from '../hashing.js';
 import { routingFor } from '../translation-config.js';
 import { TRANSLATION_FILE, LOCATIONS_FILE } from '../paths.js';
 import { findLocation, sourcePage } from '../tree.js';
@@ -167,7 +166,9 @@ export default function createRunner(deps) {
           if (worse) return setItem(ctx, item, 'stale-plan', ['stale-plan']);
         }
       }
-      if (destructive && !confirmedFor(ctx, item, target.etag) && !(ctx.planConfirmed?.has(item.key) && ctx.planConfirmed.get(item.key) === (planned ?? target.etag))) {
+      const confirmedByPlan = ctx.planConfirmed?.has(item.key)
+        && ctx.planConfirmed.get(item.key) === (planned ?? target.etag);
+      if (destructive && !confirmedFor(ctx, item, target.etag) && !confirmedByPlan) {
         item.destructive = true;
         return setItem(ctx, item, translated ? 'translating' : 'pending', ['needs-confirmation']);
       }
@@ -319,7 +320,10 @@ export default function createRunner(deps) {
     let result;
     for (let attempt = 0; attempt < RETRIES; attempt += 1) {
       result = await connectors.call({
-        connector: entry.connector, method, input: { options: ctx.optionsFor(entry.connector), ...input }, scope: { site: ctx.job.site, locations },
+        connector: entry.connector,
+        method,
+        input: { options: ctx.optionsFor(entry.connector), ...input },
+        scope: { site: ctx.job.site, locations },
       });
       if (result.ok || result.error?.code !== 'vendor-error' || result.gatewayErrors?.length) break;
       if (attempt < RETRIES - 1) await sleep(500 * 2 ** attempt);
@@ -335,7 +339,8 @@ export default function createRunner(deps) {
 
   async function submitTranslations(ctx) {
     if (!connectors) return false;
-    const pending = ctx.job.items.filter((item) => item.op === 'translate' && item.connectorRef === undefined && ready(ctx, item));
+    const pending = ctx.job.items
+      .filter((item) => item.op === 'translate' && item.connectorRef === undefined && ready(ctx, item));
     if (!pending.length) return false;
     const loaded = await connectors.manifests();
     const translation = await config.effectiveTranslation(ctx.job.site);
@@ -359,14 +364,19 @@ export default function createRunner(deps) {
       if (!page.ok) return setItem(ctx, item, 'failed', ['backend-error']);
       const sourceLocation = ctx.model.locations.get(rel.location.source);
       const analysis = await status.analyze(page.text, {
-        site: rel.sourceRef.site, fullPath: `/${org}/${rel.sourceRef.site}${rel.sourceRef.path}`, equivalentSites: [rel.sourceRef.site, item.site],
+        site: rel.sourceRef.site,
+        fullPath: `/${org}/${rel.sourceRef.site}${rel.sourceRef.path}`,
+        equivalentSites: [rel.sourceRef.site, item.site],
       });
       const groupKey = `${sourceLocation.language}|${route.connector}`;
       const group = groups.get(groupKey) ?? {
         connector: route.connector, sourceLang: sourceLocation.language, entries: [], pages: new Map(),
       };
       group.entries.push({
-        item, lang: rel.location.language, revision: analysis.fingerprint, sourceKey: `${rel.sourceRef.site}:${rel.sourceRef.path}`,
+        item,
+        lang: rel.location.language,
+        revision: analysis.fingerprint,
+        sourceKey: `${rel.sourceRef.site}:${rel.sourceRef.path}`,
       });
       group.pages.set(`${rel.sourceRef.site}:${rel.sourceRef.path}`, { path: rel.sourceRef.path, text: page.text });
       groups.set(groupKey, group);
@@ -452,16 +462,22 @@ export default function createRunner(deps) {
   }
 
   async function recoverPending(ctx) {
-    const pending = ctx.job.connectorJobs.map((entry, index) => ({ entry, index })).filter(({ entry, index }) => entry.submit === 'pending'
+    const pending = ctx.job.connectorJobs.map((entry, index) => ({ entry, index }))
+      .filter(({ entry, index }) => entry.submit === 'pending'
       && submissionItems(ctx, index).some((item) => OPEN.includes(item.state)));
     await pending.reduce(async (previous, { entry, index }) => {
       await previous;
       const members = submissionItems(ctx, index);
-      const result = await callConnector(ctx, entry, 'reconcile', { submissionKey: entry.submissionKey }, [...new Set(members.map((item) => ctx.model.locations.get(item.locationId)?.path).filter(Boolean))]);
+      const paths = [...new Set(members
+        .map((item) => ctx.model.locations.get(item.locationId)?.path).filter(Boolean))];
+      const result = await callConnector(ctx, entry, 'reconcile', { submissionKey: entry.submissionKey }, paths);
       if (result.ok && result.result.notFound) {
         if (clock() - entry.pendingAt > SETTLE_MS) {
           entry.submit = 'abandoned';
-          members.forEach((item) => { delete item.connectorRef; setItem(ctx, item, 'pending'); });
+          members.forEach((item) => {
+            delete item.connectorRef;
+            setItem(ctx, item, 'pending');
+          });
         }
       } else if (result.ok) {
         entry.state = result.result.state ?? null;
@@ -550,11 +566,13 @@ export default function createRunner(deps) {
   function deriveState(ctx) {
     const { job } = ctx;
     const items = byKey(job);
-    const open = job.items.filter((item) => OPEN.includes(item.state) || (item.state === 'blocked' && waitingOnParent(item, items)));
+    const open = job.items.filter((item) => OPEN.includes(item.state)
+      || (item.state === 'blocked' && waitingOnParent(item, items)));
     const followPending = job.followUps.some((entry) => entry.state === 'pending');
     const runnable = job.items.some((item) => (item.state === 'pending' && (ready(ctx, item)
       || item.reasons.includes('advancer-forbidden'))) || item.reasons.includes('needs-confirmation'));
-    const submittable = job.items.some((item) => item.state === 'translating' && job.connectorJobs[item.connectorRef]?.submit === 'pending');
+    const submittable = job.items.some((item) => item.state === 'translating'
+      && job.connectorJobs[item.connectorRef]?.submit === 'pending');
     if (!open.length && !followPending) {
       const bad = job.items.some((item) => ['failed', 'forbidden', 'stale-plan', 'cancelled', 'blocked'].includes(item.state));
       return bad ? 'done-with-issues' : 'done';
@@ -619,8 +637,15 @@ export default function createRunner(deps) {
       const carriedKeys = new Set(carried.map((one) => one.key));
       const adopted = ctx.job.followUps.filter((other) => other !== entry && other.state === 'pending'
         && other.items.some((one) => carriedKeys.has(one.parentKey)));
-      const changed = JSON.stringify(entry.configETags) !== JSON.stringify(await currentETags(deps, { locationId: entry.items[0]?.locationId, source: ctx.job.snapshot.find((row) => row.locationId === entry.items[0]?.locationId)?.source }));
-      if (changed) carried.forEach((one) => { one.state = 'pending'; one.reasons = ['needs-confirmation', 'config-changed']; });
+      const first = entry.items[0]?.locationId;
+      const probe = { locationId: first, source: ctx.job.snapshot.find((one) => one.locationId === first)?.source };
+      const changed = JSON.stringify(entry.configETags) !== JSON.stringify(await currentETags(deps, probe));
+      if (changed) {
+        carried.forEach((one) => {
+          one.state = 'pending';
+          one.reasons = ['needs-confirmation', 'config-changed'];
+        });
+      }
       const record = {
         version: 1,
         jobId,
@@ -662,10 +687,10 @@ export default function createRunner(deps) {
     }));
     if (!changed.length) return;
     ctx.model = (await config.modelFor(ctx.job.site)).model;
-    const site = ctx.job.site;
-    const read = await config.read(site);
+    const { site } = ctx.job;
+    const loaded = await config.read(site);
     const translation = await config.effectiveTranslation(site);
-    const fresh = new Map((read.locations ?? []).map((entry) => [entry.id, entry]));
+    const fresh = new Map((loaded.locations ?? []).map((entry) => [entry.id, entry]));
     open.filter((item) => changed.includes(item.locationId)).forEach((item) => {
       const row = rows.find((one) => one.locationId === item.locationId);
       const location = fresh.get(item.locationId);
@@ -734,7 +759,7 @@ export default function createRunner(deps) {
     const access = await backend.permissions({ site: job.site, path: JOBS_DIR });
     if (access.known && !access.write) return fail('no-loc-write', 'No write access to .da/loc/ in this site.');
     const base = { server: loaded.now, local: clock() };
-    const lease = job.lease;
+    const { lease } = job;
     if (lease && lease.by.client !== client) {
       const left = lease.until - loaded.now;
       if (left > 0 && left <= LEASE_MS + LEASE_MARGIN_MS) return ok({ job, etag: loaded.etag, leased: true });

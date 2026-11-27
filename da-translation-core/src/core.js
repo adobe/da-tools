@@ -81,10 +81,30 @@ export default function createCore({
   const jobView = new Map();
   const view = { find: ({ site, path }) => jobView.get(`${site}:${path}`) ?? null };
   const statusService = createStatusService({
-    org, api: backends, config, merge, canonicalize: toCanonical, clock, log, jobs: jobsProvider ?? view,
+    org,
+    api: backends,
+    config,
+    merge,
+    canonicalize: toCanonical,
+    clock,
+    log,
+    jobs: jobsProvider ?? view,
   });
   const engine = createJobs({
-    org, api: backends, config, status: statusService, indexStore: statusService.indexStore, merge, connectors, clock, sleep, user, log, allowlist, legacy, view: jobView,
+    org,
+    api: backends,
+    config,
+    status: statusService,
+    indexStore: statusService.indexStore,
+    merge,
+    connectors,
+    clock,
+    sleep,
+    user,
+    log,
+    allowlist,
+    legacy,
+    view: jobView,
   });
 
   async function credentialHealth({ site }) {

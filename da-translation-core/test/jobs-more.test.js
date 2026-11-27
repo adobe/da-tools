@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 import {
-  expect, page, sheet, addMeta, copyOf, LOC, TRANS,
+  expect, page, sheet, LOC, TRANS,
 } from './helpers.js';
 import {
   setup, SRC, DE, JOBS,
@@ -167,7 +167,7 @@ describe('destructive items', () => {
     const waiting = await finish(core, job);
     expect(waiting.items[0]).to.deep.include({ state: 'translating', reasons: ['needs-confirmation'] });
     expect(waiting.state).to.equal('paused');
-    const etag = (await (await import('../src/backend/helix5.js')).default({ org: 'org', fetch: da.fetch }).source.get({ site: 'global', path: DE })).etag;
+    const { etag } = await (await import('../src/backend/helix5.js')).default({ org: 'org', fetch: da.fetch }).source.get({ site: 'global', path: DE });
     const confirmed = await core.jobs.advance(ref(waiting), { confirmDestructive: [{ key: 'global:/de/a.html', targetEtag: etag }] });
     const done = await finish(core, confirmed.job);
     expect(done.state).to.equal('done');

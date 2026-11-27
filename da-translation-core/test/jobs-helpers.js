@@ -52,4 +52,3 @@ export async function setup({ rows, extra = {}, vendorOptions = {} } = {}) {
     da, vendor, gateway, connectors, core,
   };
 }
-

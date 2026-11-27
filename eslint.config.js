@@ -103,6 +103,15 @@ export default defineConfig([
     },
   },
   {
+    files: ['da-translation-core/src/jobs/**/*.js'],
+    rules: {
+      'consistent-return': 0,
+      'no-use-before-define': 0,
+      'no-continue': 0,
+      'max-len': ['error', 130],
+    },
+  },
+  {
     files: ['da-translation-core/src/backend/md5.js'],
     rules: { 'no-bitwise': 0 },
   },

@@ -19,6 +19,7 @@ import {
 import { siteOf } from './paths.js';
 
 const CONCURRENCY = 4;
+const QUIET = { withPublish: false };
 const PUBLISH_TTL_MS = 5 * 60 * 1000;
 
 async function pool(items, limit, fn) {
@@ -349,7 +350,8 @@ export default function createStatusService({
         live: publishState(aem.live, known[path].tgtLM),
       };
       entries[path] = { ...known[path], publish, publishCheckedAt: clock() };
-      items.push(fromEntry(model, location, location.site, path, entries[path], false, canReadSource));
+      const entry = entries[path];
+      items.push(fromEntry(model, location, location.site, path, entry, false, canReadSource));
     });
     await writeIndex(location.site, location, entries);
     return items;
@@ -403,10 +405,14 @@ export default function createStatusService({
   async function recordApplied(model, location, applied) {
     const entries = {};
     await pool(applied, CONCURRENCY, async ({ path, lastCopy }) => {
-      const result = await live(model, location, location.site, path, { withPublish: false, lastCopy })
+      const result = await live(model, location, location.site, path, {
+        withPublish: false, lastCopy,
+      })
         .catch(() => null);
       if (!result?.ok) return;
-      entries[path] = entryFromStatus(result.status, { source: result.source, target: result.target });
+      entries[path] = entryFromStatus(result.status, {
+        source: result.source, target: result.target,
+      });
     });
     await writeIndex(location.site, location, entries);
   }
@@ -423,7 +429,7 @@ export default function createStatusService({
     indexStore,
     analyze,
     recordApplied,
-    inspect: (model, location, site, path) => live(model, location, site, path, { withPublish: false }),
+    inspect: (model, location, site, path) => live(model, location, site, path, QUIET),
     clear: () => readable.clear(),
   };
 }

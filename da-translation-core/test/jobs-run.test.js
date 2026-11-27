@@ -10,10 +10,10 @@
  * governing permissions and limitations under the License.
  */
 import {
-  expect, page, sheet, LOC, TRANS,
+  expect, page, sheet, LOC,
 } from './helpers.js';
 import {
-  setup, SRC, DE, JOBS,
+  setup, SRC, JOBS,
 } from './jobs-helpers.js';
 
 const intent = (extra = {}) => ({ action: 'translate', pages: [{ site: 'global', path: SRC }], ...extra });

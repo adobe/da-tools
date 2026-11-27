@@ -25,7 +25,8 @@ export default function createLegacyDetector({ api, config }) {
       backend.permissions({ site, path: LOCATIONS_FILE }),
     ]);
     const sources = old.exists ? ['loc-site'] : [];
-    const activeProjects = (active.items ?? []).filter((item) => !item.isFolder).map((item) => item.path);
+    const activeProjects = (active.items ?? []).filter((item) => !item.isFolder)
+      .map((item) => item.path);
     const migrated = (file.sheet?.tabs.meta ?? [])
       .some((row) => String(row.key ?? '').trim().toLowerCase() === MARKER && String(row.value ?? '').trim());
     const blockers = [

@@ -193,7 +193,7 @@ export default function createPlanner(deps) {
       } = inspected;
       item.target = { exists: found.exists, etag: found.etag ?? null, relationState: st.relationState };
       item.source.etag = source?.etag ?? null;
-      if (redacted && !parentPending) return { item: { ...item, expect: 'forbidden', reasons: ['forbidden-source'] }, suspended: false };
+      if (redacted && !parentPending) return stop('forbidden', 'forbidden-source');
       if (!parentPending && !source?.exists) return stop('skipped', 'source-missing');
       if (st.relationState === 'suspended') {
         return { item: { ...item, expect: 'skipped', reasons: ['target-suspended'] }, suspended: true };

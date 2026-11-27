@@ -46,10 +46,10 @@ export default function createJobs(base) {
     });
     const starts = new Map();
     const follow = [];
-    groups.forEach((list, headKey) => {
+    groups.forEach((members, headKey) => {
       const head = items.get(headKey);
-      if (!head.parentKey) starts.set(head.site, [...(starts.get(head.site) ?? []), ...list]);
-      else follow.push({ head, list });
+      if (!head.parentKey) starts.set(head.site, [...(starts.get(head.site) ?? []), ...members]);
+      else follow.push({ head, list: members });
     });
     return { starts, follow, top, items };
   }
@@ -101,7 +101,7 @@ export default function createJobs(base) {
     const groupId = globalThis.crypto.randomUUID();
     const records = new Map();
     const title = plan.intent.title ?? `Translate ${plan.items.length} page${plan.items.length === 1 ? '' : 's'}`;
-    starts.forEach((list, site) => {
+    starts.forEach((members, site) => {
       records.set(site, {
         version: 1,
         jobId: `${clock().toString(36)}-${randomId()}`,
@@ -116,8 +116,8 @@ export default function createJobs(base) {
         lease: null,
         archivedAt: null,
         intent: plan.intent,
-        snapshot: plan.snapshot.filter((row) => list.some((item) => item.locationId === row.locationId)),
-        items: list.map(toJobItem),
+        snapshot: plan.snapshot.filter((row) => members.some((item) => item.locationId === row.locationId)),
+        items: members.map(toJobItem),
         connectorJobs: [],
         followUps: [],
       });
@@ -128,7 +128,7 @@ export default function createJobs(base) {
       return owner(items.get(head.parentKey));
     };
     const unplaced = [];
-    follow.forEach(({ head, list }) => {
+    follow.forEach(({ head, list: members }) => {
       const record = records.get(owner(head));
       if (!record) {
         unplaced.push(head.site);
@@ -140,7 +140,7 @@ export default function createJobs(base) {
         jobId: `${record.jobId}-${head.site}`,
         state: 'pending',
         configETags: row?.configETags ?? {},
-        items: list.map((item) => ({
+        items: members.map((item) => ({
           key: item.key,
           path: item.path,
           locationId: item.locationId,
@@ -229,7 +229,7 @@ export default function createJobs(base) {
     const first = await get(ref);
     if (!first.ok) return first;
     if (base.connectors) {
-      const model = (await base.config.modelFor(ref.site)).model;
+      const { model } = await base.config.modelFor(ref.site);
       const translation = await base.config.effectiveTranslation(ref.site);
       const optionsFor = (connector) => Object.fromEntries((translation.ok ? translation.tables.options : [])
         .filter((row) => row.connector === connector).map((row) => [row.key, row.value]));
@@ -239,7 +239,10 @@ export default function createJobs(base) {
         const locations = [...new Set(members.map((item) => model.locations.get(item.locationId)?.path).filter(Boolean))];
         if (!locations.length) return;
         await base.connectors.call({
-          connector: entry.connector, method: 'cancel', input: { options: optionsFor(entry.connector), state: entry.state }, scope: { site: ref.site, locations },
+          connector: entry.connector,
+          method: 'cancel',
+          input: { options: optionsFor(entry.connector), state: entry.state },
+          scope: { site: ref.site, locations },
         }).catch(() => null);
       }));
     }
@@ -270,7 +273,8 @@ export default function createJobs(base) {
       job.items.forEach((item) => {
         const selected = !items || items.includes(item.key);
         const retryable = RETRYABLE.includes(item.state)
-          || (item.state === 'blocked' && ['config-changed', 'config-invalid', 'parent-failed'].some((code) => item.reasons.includes(code)));
+          || (item.state === 'blocked'
+            && ['config-changed', 'config-invalid', 'parent-failed'].some((code) => item.reasons.includes(code)));
         if (!selected || !retryable) return;
         const entry = item.connectorRef === undefined ? null : job.connectorJobs[item.connectorRef];
         const now = fresh.get(item.key);
