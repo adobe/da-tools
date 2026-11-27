@@ -24,10 +24,18 @@ export const TABLES = {
   'custom-doc-rules': ['block', 'rule'],
 };
 
-const clean = (value) => String(value ?? '').trim();
+const clean = (value) => {
+  if (value && typeof value === 'object') return JSON.stringify(value);
+  return String(value ?? '').trim();
+};
+
+const lookup = (row, column) => {
+  const key = Object.keys(row ?? {}).find((name) => name.toLowerCase().replace(/[\s_-]/g, '') === column.toLowerCase());
+  return key === undefined ? '' : row[key];
+};
 
 const pick = (rows, columns) => (rows ?? []).map((row) => Object.fromEntries(columns
-  .map((column) => [column, clean(row[column])])))
+  .map((column) => [column, clean(lookup(row, column))])))
   .filter((row) => Object.values(row).some(Boolean));
 
 export function parseTranslationSheet(sheet) {
@@ -44,12 +52,11 @@ export function parseTranslationSheet(sheet) {
 }
 
 export function toTranslationSheet({ use, ...tables }) {
-  if (use) return { names: ['use'], tabs: { use: [{ site: use }] } };
-  const names = Object.keys(TABLES).filter((name) => (tables[name] ?? []).length);
-  return {
-    names: names.length ? names : ['connectors'],
-    tabs: Object.fromEntries(Object.keys(TABLES).map((name) => [name, tables[name] ?? []])),
-  };
+  if (use) return { names: ['use'], tabs: { use: [{ site: String(use).trim().toLowerCase() }] } };
+  const tabs = Object.fromEntries(Object.entries(TABLES)
+    .map(([name, columns]) => [name, pick(tables[name], columns)]));
+  const names = Object.keys(TABLES).filter((name) => tabs[name].length);
+  return { names: names.length ? names : ['connectors'], tabs };
 }
 
 export function validateTables(input) {

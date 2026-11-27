@@ -143,3 +143,32 @@ export function parseLocations(rows, { site }) {
 export const ownErrorIds = (issues) => new Set(issues
   .filter((entry) => entry.level === 'error' && entry.locationId)
   .map((entry) => entry.locationId));
+
+const normalizeSourceCell = (raw, site) => {
+  const source = parseSource(raw, site);
+  if (!source.id) return raw;
+  const at = source.id.indexOf(':');
+  return source.id.slice(0, at) === site ? source.id.slice(at + 1) : source.id;
+};
+
+export function normalizeRows(rows, { site }) {
+  return (rows ?? []).map((raw) => {
+    const known = {};
+    const extra = {};
+    Object.entries(raw ?? {}).forEach(([key, value]) => {
+      const field = HEADERS[squash(key)];
+      if (field) known[field] = String(value ?? '').trim();
+      else extra[key] = value;
+    });
+    if (!Object.values(known).some(Boolean) && !Object.keys(extra).length) return null;
+    const out = {};
+    if ('path' in known || Object.values(known).some(Boolean)) out.path = normalizePath(known.path) ?? known.path ?? '';
+    if (known.language) out.language = parseLanguage(known.language)?.tag ?? known.language;
+    if (known.label) out.label = known.label;
+    if (known.level) out.level = known.level;
+    if (known.source) out.source = normalizeSourceCell(known.source, site);
+    if (known.modes) out.modes = toList(known.modes).join(',');
+    if (known.conflictBehaviors) out.conflictBehaviors = toList(known.conflictBehaviors).join(',');
+    return { ...out, ...extra };
+  }).filter(Boolean);
+}

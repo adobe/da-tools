@@ -244,6 +244,26 @@ describe('config.write', () => {
     expect(again.etag).to.equal(result.etag);
   });
 
+  it('stores normalized rows with the data model column names', async () => {
+    const da = world();
+    const core = await makeCore(da);
+    const read = await core.config.read('global');
+    const rows = [
+      { path: '/en', language: 'en-us', label: ' English ' },
+      { ' PATH ': 'de/', Language: 'DE', Source: '/en/', Modes: 'Translate, copy,translate', conflict_behaviors: 'MERGE', extra: 'keep' },
+      { path: '', language: '' },
+    ];
+    const result = await core.config.write('global', rows, { etag: read.etag });
+    expect(result.ok, JSON.stringify(result)).to.equal(true);
+    const saved = JSON.parse(da.read('global', LOC)).locations.data;
+    expect(saved).to.deep.equal([
+      { path: '/en', language: 'en-US', label: 'English' },
+      {
+        path: '/de', language: 'de', source: '/en', modes: 'translate,copy', conflictBehaviors: 'merge', extra: 'keep',
+      },
+    ]);
+  });
+
   it('creates the file with If-None-Match when there is none', async () => {
     const da = world();
     const core = await makeCore(da);
@@ -313,6 +333,20 @@ describe('translation read and write', () => {
     const read = await core.translation.read('shared');
     expect(read.tables.credentials[0].sealed).to.equal(sealed);
     expect(read.scope).to.equal('site');
+  });
+
+  it('stores normalized translation tables', async () => {
+    const da = world();
+    const core = await makeCore(da);
+    await core.translation.write({ site: 'shared' }, {
+      connectors: [{ ID: ' sample ' }],
+      routing: [{ Language: '*', CONNECTOR: 'sample' }],
+      credentials: [{ connector: 'sample', field: 'k', sealed: { kid: '1', iv: 'a', ct: 'b' } }],
+    }, { etag: null });
+    const saved = JSON.parse(da.read('shared', TRANS));
+    expect(saved.connectors.data).to.deep.equal([{ id: 'sample' }]);
+    expect(saved.routing.data).to.deep.equal([{ language: '*', connector: 'sample' }]);
+    expect(JSON.parse(saved.credentials.data[0].sealed)).to.deep.equal({ kid: '1', iv: 'a', ct: 'b' });
   });
 
   it('writes a pointer, and refuses a self pointer or an unknown table', async () => {

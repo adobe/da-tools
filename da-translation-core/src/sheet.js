@@ -32,8 +32,13 @@ export function parseSheet(text) {
   };
 }
 
+const cell = (value) => {
+  if (value === null || value === undefined) return '';
+  return typeof value === 'object' ? JSON.stringify(value) : String(value);
+};
+
 const stringify = (row) => Object.fromEntries(Object.entries(row)
-  .map(([key, value]) => [key, value === null || value === undefined ? '' : String(value)]));
+  .map(([key, value]) => [key, cell(value)]));
 
 export function serializeSheet({ names, tabs }) {
   const json = { ':names': names, ':version': 3, ':type': 'multi-sheet' };

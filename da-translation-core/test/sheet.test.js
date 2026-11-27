@@ -37,6 +37,13 @@ describe('sheet', () => {
     expect(JSON.parse(text)[':type']).to.equal('multi-sheet');
   });
 
+  it('JSON-encodes object and array cells', () => {
+    const text = serializeSheet({ names: ['t'], tabs: { t: [{ sealed: { kid: '1' }, list: [1, 2] }] } });
+    const [row] = parseSheet(text).tabs.t;
+    expect(JSON.parse(row.sealed)).to.deep.equal({ kid: '1' });
+    expect(row.list).to.equal('[1,2]');
+  });
+
   it('replaces or adds a tab and keeps the others', () => {
     const base = parseSheet(sheet({ locations: [], other: [{ a: '1' }] }));
     const next = withTab(base, 'meta', [{ key: 'version', value: '1' }]);

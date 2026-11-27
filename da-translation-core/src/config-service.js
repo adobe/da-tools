@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 import { fail, ok, issue } from './codes.js';
-import { CONFIG_VERSION } from './config.js';
+import { CONFIG_VERSION, normalizeRows } from './config.js';
 import { parseSheet, serializeSheet, withTab } from './sheet.js';
 import { buildModel } from './tree.js';
 import { siteOf, LOCATIONS_FILE, TRANSLATION_FILE } from './paths.js';
@@ -196,7 +196,7 @@ export default function createConfigService({ api, getManifests = async () => nu
     if (!current.ok) return fail('backend-error', `Reading the config of ${site} failed with status ${current.status ?? 0}`, { status: current.status });
     if ((current.etag ?? null) !== (etag ?? null)) return fail('config-conflict', 'The config changed since it was read.');
     const meta = (current.sheet?.tabs.meta ?? []).filter((row) => row.key !== 'version');
-    const base = withTab(withTab(current.sheet, 'locations', rows), 'meta', [{ key: 'version', value: String(CONFIG_VERSION) }, ...meta]);
+    const base = withTab(withTab(current.sheet, 'locations', normalizeRows(rows, { site })), 'meta', [{ key: 'version', value: String(CONFIG_VERSION) }, ...meta]);
     const result = await backend.source.put({
       site,
       path: LOCATIONS_FILE,
