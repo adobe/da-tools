@@ -389,3 +389,72 @@ describe('items left running by a dead client', () => {
     expect(item(done, AT_KEY).state).to.equal('done');
   });
 });
+
+async function submitted(pages = [SRC]) {
+  const ctx = await setup();
+  pages.filter((one) => one !== SRC).forEach((one) => ctx.da.seed('global', one, page('Bee')));
+  const { plan } = await ctx.core.plan({
+    action: 'translate', pages: pages.map((path) => ({ site: 'global', path })),
+  });
+  const { jobs: [job] } = await ctx.core.execute(plan);
+  const path = `/.da/loc/jobs/${job.jobId}.json`;
+  const rewrite = (change) => {
+    const record = JSON.parse(ctx.da.read('global', path));
+    change(record);
+    record.state = 'paused';
+    ctx.da.seed('global', path, JSON.stringify(record));
+  };
+  return { ...ctx, job, rewrite };
+}
+
+const unsaved = (record) => {
+  record.connectorJobs[0].submit = 'pending';
+  record.connectorJobs[0].pendingAt = Date.now();
+  record.connectorJobs[0].state = null;
+};
+
+describe('retry of an unresolved vendor entry', () => {
+  it('reconciles a pending entry instead of submitting again', async () => {
+    const {
+      core, vendor, job, rewrite,
+    } = await submitted([SRC, '/en/b.html']);
+    rewrite((record) => {
+      unsaved(record);
+      Object.assign(record.items[0], { state: 'blocked', reasons: ['config-changed'] });
+      Object.assign(record.items[1], { state: 'failed', reasons: ['not-found'] });
+    });
+    const retried = await core.jobs.retry(ref(job));
+    expect(retried.job.items.map((one) => [one.state, one.connectorRef]))
+      .to.deep.equal([['pending', 0], ['pending', 0]]);
+    const next = await core.jobs.advance(ref(job));
+    expect(next.job.connectorJobs.map((entry) => entry.submit)).to.deep.equal(['submitted']);
+    expect(posts(vendor)).to.equal(1);
+  });
+
+  it('leaves items that are not open alone when reconcile finds the vendor job', async () => {
+    const { core, job, rewrite } = await submitted([SRC, '/en/b.html']);
+    rewrite((record) => {
+      unsaved(record);
+      record.items[0].state = 'pending';
+      Object.assign(record.items[1], { state: 'failed', reasons: ['backend-error'] });
+    });
+    const next = await core.jobs.advance(ref(job));
+    expect(next.job.items[1]).to.deep.include({ state: 'failed', reasons: ['backend-error'] });
+  });
+
+  it('keeps an uncertain entry uncertain', async () => {
+    const {
+      core, vendor, job, rewrite,
+    } = await submitted();
+    rewrite((record) => {
+      record.connectorJobs[0].submit = 'uncertain';
+      Object.assign(record.items[0], { state: 'blocked', reasons: ['config-changed'] });
+    });
+    const retried = await core.jobs.retry(ref(job));
+    expect(retried.job.items[0]).to.deep.include({
+      state: 'translating', reasons: ['submission-uncertain'], connectorRef: 0,
+    });
+    await core.jobs.advance(ref(job));
+    expect(posts(vendor)).to.equal(1);
+  });
+});

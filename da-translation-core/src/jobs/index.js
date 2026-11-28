@@ -322,11 +322,19 @@ export default function createJobs(base) {
             return;
           }
         }
-        const resubmit = !entry || entry.submit !== 'submitted' || item.vendorFailed
-          || item.reasons.includes('not-found');
+        const unresolved = ['pending', 'uncertain'].includes(entry?.submit);
+        const resubmit = !unresolved && (!entry || entry.submit !== 'submitted' || item.vendorFailed
+          || item.reasons.includes('not-found'));
         delete item.vendorFailed;
         delete item.submitAttempts;
-        if (!resubmit) {
+        if (entry?.submit === 'uncertain') {
+          item.state = 'translating';
+          item.reasons = ['submission-uncertain'];
+          return;
+        }
+        if (entry?.submit === 'pending') {
+          item.state = 'pending';
+        } else if (!resubmit) {
           item.state = 'translating';
         } else {
           delete item.connectorRef;

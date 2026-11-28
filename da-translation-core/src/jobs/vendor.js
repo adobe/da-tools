@@ -289,7 +289,7 @@ export default function createVendor(deps, h) {
         && members(ctx, index).some((item) => OPEN.includes(item.state)));
     await pending.reduce(async (previous, { entry, index }) => {
       await previous;
-      const list = members(ctx, index);
+      const list = members(ctx, index).filter((item) => OPEN.includes(item.state));
       const result = await callConnector(
         ctx,
         entry,
