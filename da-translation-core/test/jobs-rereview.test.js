@@ -376,9 +376,18 @@ describe('items left running by a dead client', () => {
     ctx.core.clearCache();
     const before = writes(ctx.da, AT);
     const done = await finish(ctx.core, ctx.job);
-    expect(item(done, AT_KEY).state).to.equal('done');
+    expect(item(done, AT_KEY)).to.deep.include({ state: 'pending', reasons: ['needs-confirmation'] });
     expect(writes(ctx.da, AT)).to.equal(before);
     expect(ctx.da.read('global', AT)).to.include('EDITED AFTERWARDS');
+  });
+
+  it('marks an untouched overwrite copy that already landed as done without a write', async () => {
+    const ctx = await secondRun('overwrite');
+    await dieAt(ctx, ctx.job, AT, { landed: true });
+    const before = writes(ctx.da, AT);
+    const done = await finish(ctx.core, ctx.job);
+    expect(item(done, AT_KEY).state).to.equal('done');
+    expect(writes(ctx.da, AT)).to.equal(before);
   });
 
   it('does not report skipped for a create-only copy that already landed', async () => {
@@ -496,5 +505,54 @@ describe('permanent reconcile errors', () => {
     const done = await finish(core, next.job);
     expect(done.state).to.equal('done');
     expect(posts(vendor)).to.equal(1);
+  });
+});
+
+async function editedAfterPlan({ editedBeforePlan }) {
+  const ctx = await setup({ rows: cascadeRows('overwrite') });
+  const { core, da } = ctx;
+  const { jobs: [first] } = await core.execute((await core.plan(intent())).plan, { confirm: true });
+  await finish(core, first);
+  if (editedBeforePlan) {
+    da.seed('global', AT, da.read('global', AT).replace('SECOND PARAGRAPH', 'LOCAL ONE'));
+  }
+  da.seed('global', SRC, page(['Welcome to Acme', 'SECOND paragraph']));
+  core.clearCache();
+  const { plan } = await core.plan(intent());
+  const { jobs: [job] } = await core.execute(plan, { confirm: true });
+  const from = editedBeforePlan ? 'LOCAL ONE' : 'SECOND PARAGRAPH';
+  da.seed('global', AT, da.read('global', AT).replace(from, 'LOCAL TWO'));
+  core.clearCache();
+  const before = writes(da, AT);
+  const done = await finish(core, job);
+  return {
+    ...ctx, plan, job: done, before,
+  };
+}
+
+describe('overwrite of a target edited after the plan', () => {
+  it('waits for a new confirmation, and overwrites once it has one', async () => {
+    const {
+      core, da, plan, job, before,
+    } = await editedAfterPlan({ editedBeforePlan: true });
+    expect(item(plan, AT_KEY).destructive).to.equal(true);
+    expect(item(job, AT_KEY)).to.deep.include({ state: 'pending', reasons: ['needs-confirmation'] });
+    expect(writes(da, AT)).to.equal(before);
+    const { default: helix5 } = await import('../src/backend/helix5.js');
+    const { etag } = await helix5({ org: 'org', fetch: da.fetch }).source.get({ site: 'global', path: AT });
+    const confirmed = await core.jobs.advance(ref(job), {
+      confirmDestructive: [{ key: AT_KEY, targetEtag: etag }],
+    });
+    expect(item(confirmed.job, AT_KEY).state).to.equal('done');
+    expect(da.read('global', AT)).to.not.include('LOCAL TWO');
+  });
+
+  it('treats the write as destructive even when the page looks up to date with its source', async () => {
+    const { da, job, before } = await editedAfterPlan({ editedBeforePlan: false });
+    expect(item(job, AT_KEY)).to.deep.include({
+      state: 'pending', reasons: ['needs-confirmation'], destructive: true,
+    });
+    expect(writes(da, AT)).to.equal(before);
+    expect(da.read('global', AT)).to.include('LOCAL TWO');
   });
 });

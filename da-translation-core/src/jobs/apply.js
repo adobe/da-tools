@@ -46,10 +46,7 @@ export default function createApply(deps, h) {
         state: refused ? 'forbidden' : 'failed', reasons: [refused ? 'forbidden-target' : 'backend-error'],
       };
     }
-    const { target, source } = inspected;
-    if (target.exists && target.etag !== item.target.etag && recordsSource({
-      translate: translated, source, target, revision,
-    })) return { landed: target };
+    const { target, source, status: st } = inspected;
     const verdict = evaluateItem({
       st: inspected.status,
       found: inspected.target,
@@ -58,6 +55,12 @@ export default function createApply(deps, h) {
       parentPending: translated,
       conflictBehavior: item.conflictBehavior,
     });
+    if (item.conflictBehavior === 'overwrite' && target.exists && st.customized !== false) {
+      verdict.destructive = true;
+    }
+    if (!verdict.destructive && target.exists && target.etag !== item.target.etag && recordsSource({
+      translate: translated, source, target, revision,
+    })) return { landed: true };
     if (translated) {
       if (verdict.suspended) return { state: 'skipped', reasons: verdict.reasons };
       if (item.expect === 'create' && inspected.target.exists) {
@@ -67,6 +70,9 @@ export default function createApply(deps, h) {
     }
     const mapped = EXPECT_STATE[verdict.expect];
     if (mapped) return { state: mapped, reasons: verdict.reasons };
+    if (item.destructive && verdict.destructive && !h.confirmedFor(ctx, item, target.etag)) {
+      return { verdict };
+    }
     if (EXPECT_ORDER.indexOf(verdict.expect) > EXPECT_ORDER.indexOf(item.expect)) {
       return { state: 'stale-plan', reasons: ['stale-plan'] };
     }
