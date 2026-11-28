@@ -117,7 +117,7 @@ export default function createRunner(base) {
 
   function resumeInterrupted(ctx) {
     ctx.job.items.filter((item) => item.state === 'running').forEach((item) => {
-      const entry = item.connectorRef === undefined ? null : ctx.job.connectorJobs[item.connectorRef];
+      const entry = ctx.job.connectorJobs[item.connectorRef];
       h.setItem(ctx, item, entry?.submit === 'submitted' ? 'translating' : 'pending');
     });
   }
