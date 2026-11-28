@@ -168,7 +168,6 @@ export function createHelpers(deps) {
     creator,
     denied,
     read,
-    parentVerdict,
     ready,
     pool,
     confirmedFor,

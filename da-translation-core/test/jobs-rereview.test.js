@@ -86,3 +86,24 @@ describe('retry of a stale-plan item', () => {
     expect(da.read('global', AT)).to.include('AUSTRIAN EDIT');
   });
 });
+
+describe('job-in-flight child of a pending parent', () => {
+  it('re-plans without ending skipped while its parent is open', async () => {
+    const { core, da } = await setup({ rows: cascadeRows() });
+    const indexFile = '/.da/loc/index/de-at/index.json';
+    da.seed('global', indexFile, JSON.stringify({
+      version: 1, jobs: [{ ref: { site: 'global', jobId: 'other' }, items: [AT] }], pending: {}, status: {},
+    }));
+    core.clearCache();
+    const { plan } = await core.plan(intent());
+    const { jobs: [job] } = await core.execute(plan);
+    expect(item(job, AT_KEY)).to.deep.include({ state: 'blocked', reasons: ['job-in-flight'] });
+    const index = JSON.parse(da.read('global', indexFile));
+    index.jobs = index.jobs.filter((entry) => entry.ref.jobId !== 'other');
+    da.seed('global', indexFile, JSON.stringify(index));
+    core.clearCache();
+    const done = await finish(core, job);
+    expect(item(done, AT_KEY).state).to.equal('done');
+    expect(da.read('global', AT)).to.include('WELCOME');
+  });
+});

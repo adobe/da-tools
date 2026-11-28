@@ -15,9 +15,9 @@ import { sanitizeTranslated } from '../dnt.js';
 import {
   LEASE_MS, LEASE_MARGIN_MS, JOBS_DIR, isActive,
 } from './store.js';
-import { currentETags, evaluateItem, jobInFlight } from './plan.js';
+import { currentETags, jobInFlight, replanItem } from './plan.js';
 import {
-  ACTIVE_BLOCKS, LostLease, OPEN, byKey, createHelpers, now, waitingOnParent,
+  ACTIVE_BLOCKS, LostLease, OPEN, byKey, createHelpers, now, parentVerdict, waitingOnParent,
 } from './helpers.js';
 import createApply from './apply.js';
 import createVendor from './vendor.js';
@@ -67,7 +67,7 @@ export default function createRunner(base) {
       const waiting = item.state === 'pending'
         || (item.state === 'blocked' && item.parentKey && items.has(item.parentKey));
       if (!waiting || item.reasons.includes('needs-confirmation')) return;
-      const verdict = h.parentVerdict(item, items);
+      const verdict = parentVerdict(item, items);
       const parentReasons = [item.parentKey, 'parent-failed'];
       if (verdict.skip) {
         h.setItem(ctx, item, 'skipped', verdict.skip);
@@ -95,27 +95,23 @@ export default function createRunner(base) {
 
   async function recheckInFlight(ctx) {
     const held = ctx.job.items.filter((item) => item.state === 'blocked' && item.reasons.includes('job-in-flight'));
+    const items = byKey(ctx.job);
     await Promise.all(held.map(async (item) => {
       const location = ctx.model.locations.get(item.locationId);
       if (!location || await jobInFlight(indexStore, location, item.path, ctx.job.jobId)) return;
-      const inspected = await status.inspect(ctx.model, location, item.site, item.path);
-      if (!inspected.ok) return;
-      const verdict = evaluateItem({
-        st: inspected.status,
-        found: inspected.target,
-        source: inspected.source,
-        redacted: inspected.redacted,
-        parentPending: false,
-        conflictBehavior: item.conflictBehavior,
+      const planned = await replanItem(deps, {
+        model: ctx.model,
+        location,
+        item,
+        jobId: ctx.job.jobId,
+        parentPending: parentVerdict(item, items).go !== true,
       });
-      item.expect = verdict.expect;
-      item.destructive = verdict.destructive;
-      item.target = { etag: inspected.target.etag ?? null, exists: inspected.target.exists };
-      item.source.etag = inspected.source?.etag ?? null;
-      const states = {
-        skipped: 'skipped', forbidden: 'forbidden', blocked: 'blocked', 'up-to-date': 'up-to-date',
-      };
-      h.setItem(ctx, item, states[verdict.expect] ?? 'pending', ['skipped', 'forbidden', 'blocked'].includes(verdict.expect) ? verdict.reasons : []);
+      if (!planned) return;
+      item.expect = planned.expect;
+      item.destructive = planned.destructive;
+      item.target = planned.target;
+      item.source.etag = planned.sourceEtag;
+      h.setItem(ctx, item, planned.state ?? 'pending', planned.reasons);
     }));
   }
 
