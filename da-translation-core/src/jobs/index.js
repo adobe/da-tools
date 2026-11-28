@@ -11,7 +11,8 @@
  */
 import { fail, ok } from '../codes.js';
 import { siteOf } from '../paths.js';
-import createPlanner, { planFingerprint, currentETags } from './plan.js';
+import createPlanner, { planFingerprint, currentETags, replanItem } from './plan.js';
+import { byKey, parentVerdict } from './helpers.js';
 import createRunner from './runner.js';
 import createJobStore, { ACTIVE_STATES, JOBS_DIR, isActive } from './store.js';
 
@@ -275,15 +276,32 @@ export default function createJobs(base) {
     });
   }
 
+  async function replanStale(job, keys) {
+    const stale = job.items.filter((item) => item.state === 'stale-plan'
+      && (!keys || keys.includes(item.key)));
+    if (!stale.length) return new Map();
+    base.config.clear();
+    const { model } = await base.config.modelFor(job.site);
+    const all = byKey(job);
+    const planned = await Promise.all(stale.map(async (item) => {
+      const location = model.locations.get(item.locationId);
+      if (!location) return null;
+      const result = await replanItem(deps, {
+        model,
+        location,
+        item,
+        jobId: job.jobId,
+        parentPending: parentVerdict(item, all).go !== true,
+      });
+      return result && [item.key, result];
+    }));
+    return new Map(planned.filter(Boolean));
+  }
+
   async function retry(ref, { items } = {}) {
     const first = await get(ref);
     if (!first.ok) return first;
-    const fresh = new Map();
-    await Promise.all(first.job.items.filter((item) => item.state === 'stale-plan'
-      && (!items || items.includes(item.key))).map(async (item) => {
-      const backend = await base.api.backend(item.site);
-      fresh.set(item.key, await backend.source.stat({ site: item.site, path: item.path }));
-    }));
+    const replanned = await replanStale(first.job, items);
     return mutate(ref, (job) => {
       if (job.state === 'cancelled') return { error: fail('cancelled', 'A cancelled job can\'t be retried.') };
       job.items.forEach((item) => {
@@ -292,10 +310,17 @@ export default function createJobs(base) {
           || (item.state === 'blocked' && RETRY_BLOCKS.some((code) => item.reasons.includes(code)));
         if (!selected || !retryable) return;
         const entry = item.connectorRef === undefined ? null : job.connectorJobs[item.connectorRef];
-        const now = fresh.get(item.key);
-        if (now) {
-          item.expect = now.exists ? 'update' : 'create';
-          item.target = { etag: now.exists ? now.etag : null, exists: Boolean(now.exists) };
+        const planned = replanned.get(item.key);
+        if (planned) {
+          item.expect = planned.expect;
+          item.destructive = planned.destructive;
+          item.target = planned.target;
+          item.source.etag = planned.sourceEtag;
+          if (planned.state) {
+            item.state = planned.state;
+            item.reasons = planned.reasons;
+            return;
+          }
         }
         const row = job.snapshot.find((one) => one.locationId === item.locationId);
         const lang = row?.language ?? null;

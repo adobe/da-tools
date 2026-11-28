@@ -31,6 +31,20 @@ export function waitingOnParent(item, items) {
     || (parent.state === 'blocked' && waitingOnParent(parent, items));
 }
 
+export function parentVerdict(item, items) {
+  const parent = item.parentKey ? items.get(item.parentKey) : null;
+  if (!parent) return { go: true };
+  if (DONE.includes(parent.state)) return { go: true };
+  if (parent.state === 'skipped') {
+    return parent.reasons.includes('exists') ? { go: true } : { skip: parent.reasons };
+  }
+  if (parent.state === 'needs-review') return { block: [parent.key] };
+  if (FAILED.includes(parent.state)) return { block: ['parent-failed'] };
+  if (parent.state === 'blocked' && !parent.reasons.includes('parent-failed')) return { block: [parent.key] };
+  if (parent.state === 'blocked') return { block: ['parent-failed'] };
+  return { wait: true };
+}
+
 export class LostLease extends Error {}
 
 export const byKey = (job) => new Map(job.items.map((item) => [item.key, item]));
@@ -120,20 +134,6 @@ export function createHelpers(deps) {
   async function read(site, path) {
     const backend = await api.backend(site);
     return backendCall(() => backend.source.get({ site, path }));
-  }
-
-  function parentVerdict(item, items) {
-    const parent = item.parentKey ? items.get(item.parentKey) : null;
-    if (!parent) return { go: true };
-    if (DONE.includes(parent.state)) return { go: true };
-    if (parent.state === 'skipped') {
-      return parent.reasons.includes('exists') ? { go: true } : { skip: parent.reasons };
-    }
-    if (parent.state === 'needs-review') return { block: [parent.key] };
-    if (FAILED.includes(parent.state)) return { block: ['parent-failed'] };
-    if (parent.state === 'blocked' && !parent.reasons.includes('parent-failed')) return { block: [parent.key] };
-    if (parent.state === 'blocked') return { block: ['parent-failed'] };
-    return { wait: true };
   }
 
   const ready = (ctx, item) => {

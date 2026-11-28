@@ -40,3 +40,49 @@ describe('translated results over an edited target', () => {
     expect(da.read('global', DE)).to.include('CHANGED PARAGRAPH');
   });
 });
+
+const AT = '/de-at/a.html';
+const AT_KEY = `global:${AT}`;
+const cascadeRows = (behaviors = 'smart-overwrite') => [
+  { path: '/en', language: 'en-US' },
+  { path: '/de', language: 'de', source: '/en', modes: 'translate' },
+  { path: '/de-at', language: 'de-AT', source: '/de', modes: 'copy', conflictBehaviors: behaviors },
+];
+const item = (job, key) => job.items.find((one) => one.key === key);
+
+async function staleCopyChild(behaviors) {
+  const ctx = await setup({ rows: cascadeRows(behaviors) });
+  const { core, da } = ctx;
+  const { jobs: [first] } = await core.execute((await core.plan(intent())).plan, { confirm: true });
+  await finish(core, first);
+  core.clearCache();
+  da.seed('global', DE, da.read('global', DE).replace('WELCOME', 'HELLO'));
+  core.clearCache();
+  const { plan } = await core.plan(intent());
+  expect(item(plan, AT_KEY).expect).to.equal('update');
+  da.seed('global', AT, da.read('global', AT).replace('SECOND', 'AUSTRIAN EDIT'));
+  const { jobs: [job] } = await core.execute(plan, { confirm: true });
+  const done = await finish(core, job);
+  expect(item(done, AT_KEY).state).to.equal('stale-plan');
+  return { ...ctx, done };
+}
+
+describe('retry of a stale-plan item', () => {
+  it('re-plans it from the live page and then applies it', async () => {
+    const { core, da, done } = await staleCopyChild();
+    const retried = await core.jobs.retry(ref(done));
+    expect(item(retried.job, AT_KEY).expect).to.equal('conflicts-likely');
+    const again = await finish(core, retried.job);
+    expect(['done', 'needs-review']).to.include(item(again, AT_KEY).state);
+    expect(da.read('global', AT)).to.include('AUSTRIAN EDIT');
+  });
+
+  it('still asks for confirmation when the re-planned item is destructive', async () => {
+    const { core, da, done } = await staleCopyChild('overwrite');
+    const retried = await core.jobs.retry(ref(done));
+    expect(item(retried.job, AT_KEY)).to.deep.include({ expect: 'conflicts-likely', destructive: true });
+    const again = await finish(core, retried.job);
+    expect(item(again, AT_KEY)).to.deep.include({ state: 'pending', reasons: ['needs-confirmation'] });
+    expect(da.read('global', AT)).to.include('AUSTRIAN EDIT');
+  });
+});

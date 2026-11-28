@@ -54,6 +54,35 @@ export async function jobInFlight(indexStore, location, path, selfJobId = null) 
     && entry.items?.includes(path));
 }
 
+const SETTLED_EXPECTS = ['skipped', 'forbidden', 'blocked', 'up-to-date'];
+
+export async function replanItem(deps, {
+  model, location, item, jobId, parentPending,
+}) {
+  const inspected = await deps.status.inspect(model, location, item.site, item.path);
+  if (!inspected.ok) return null;
+  let verdict = evaluateItem({
+    st: inspected.status,
+    found: inspected.target,
+    source: inspected.source,
+    redacted: inspected.redacted,
+    parentPending,
+    conflictBehavior: item.conflictBehavior,
+  });
+  if (!['skipped', 'forbidden', 'blocked'].includes(verdict.expect)
+    && await jobInFlight(deps.indexStore, location, item.path, jobId)) {
+    verdict = { expect: 'blocked', reasons: ['job-in-flight'], destructive: false };
+  }
+  return {
+    expect: verdict.expect,
+    reasons: ['skipped', 'forbidden', 'blocked'].includes(verdict.expect) ? verdict.reasons : [],
+    destructive: verdict.destructive,
+    state: SETTLED_EXPECTS.includes(verdict.expect) ? verdict.expect : null,
+    target: { etag: inspected.target.etag ?? null, exists: inspected.target.exists },
+    sourceEtag: inspected.source?.etag ?? null,
+  };
+}
+
 const baseOf = (tag) => String(tag).split('-')[0].toLowerCase();
 
 const stable = (value) => {
