@@ -10,6 +10,7 @@
  * governing permissions and limitations under the License.
  */
 import { LOC_MARKERS, withMetadataRow } from '@adobe/da-merge';
+import { SUSPENDED_KEY } from '../hashing.js';
 import { recordsSource } from '../status-compute.js';
 import { findLocation, sourcePage } from '../tree.js';
 import { EXPECT_ORDER, evaluateItem } from './plan.js';
@@ -37,6 +38,9 @@ export default function createApply(deps, h) {
   const {
     org, api, status, merge, clock, user, sanitize,
   } = deps;
+
+  const withoutSuspension = (html) => (html.toLowerCase().includes(SUSPENDED_KEY)
+    ? withMetadataRow(merge.parse(html), { key: SUSPENDED_KEY, value: null }) : html);
 
   async function recheck(ctx, item, location, translated, revision) {
     const inspected = await status.inspect(ctx.model, location, item.site, item.path);
@@ -138,7 +142,7 @@ export default function createApply(deps, h) {
       }
       item.destructive = verdict.destructive;
       const applied = await merge.applyCopy({
-        source,
+        source: withoutSuspension(source),
         target: target.exists ? target.text : null,
         behavior: item.conflictBehavior,
         path: fullPath(org, item.site, item.path),

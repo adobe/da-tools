@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 import {
-  expect, page, sheet, LOC,
+  expect, page, sheet, addMeta, LOC,
 } from './helpers.js';
 import { setup, SRC, DE } from './jobs-helpers.js';
 
@@ -577,6 +577,58 @@ describe('retry of config and gateway blocks', () => {
       const next = await core.jobs.advance(ref(job));
       expect(next.job.connectorJobs[0].submit).to.equal('submitted');
       expect(posts(vendor)).to.equal(1);
+    });
+  });
+});
+
+const suspendedSource = () => addMeta(page(['Welcome to Acme', 'Second paragraph']), {
+  'msm-suspended': '2026-11-20T10:00:00Z|jane', title: 'Kept title',
+});
+
+describe('source suspension metadata', () => {
+  it('is not carried into a translated or copied target', async () => {
+    const ctx = await setup({ rows: cascadeRows() });
+    const { core, da } = ctx;
+    da.seed('global', SRC, suspendedSource());
+    const { jobs: [job] } = await core.execute((await core.plan(intent())).plan);
+    const done = await finish(core, job);
+    expect(done.state).to.equal('done');
+    [DE, AT].forEach((path) => {
+      expect(da.read('global', path)).to.include('Kept title');
+      expect(da.read('global', path)).to.not.include('msm-suspended');
+    });
+  });
+
+  ['smart-overwrite', 'merge', 'overwrite', 'create-only'].forEach((behavior) => {
+    it(`is not carried by a ${behavior} copy of a suspended parent page`, async () => {
+      const ctx = await setup({ rows: cascadeRows(behavior) });
+      const { core, da } = ctx;
+      const { jobs: [first] } = await core.execute((await core.plan(intent())).plan, { confirm: true });
+      await finish(core, first);
+      if (behavior === 'create-only') da.store.delete(da.key('global', AT));
+      da.seed('global', SRC, page(['Welcome to Acme', 'Changed paragraph']));
+      core.clearCache();
+      const { plan } = await core.plan(intent());
+      const real = da.fetch;
+      let parentWritten = false;
+      let marked = false;
+      da.fetch = async (input, init = {}) => {
+        const url = String(input.url ?? input);
+        const method = init.method ?? 'GET';
+        if (method === 'PUT' && url.endsWith(`/global${DE}`)) parentWritten = true;
+        if (parentWritten && !marked && method === 'GET' && url.endsWith(`/global${AT}`)) {
+          marked = true;
+          da.seed('global', DE, addMeta(da.read('global', DE), {
+            'MSM-Suspended': '2026-11-20T10:00:00Z|jane',
+          }));
+        }
+        return real(input, init);
+      };
+      const { jobs: [job] } = await core.execute(plan, { confirm: true });
+      const done = await finish(core, job);
+      expect(marked).to.equal(true);
+      expect(['done', 'needs-review']).to.include(item(done, AT_KEY).state);
+      expect(da.read('global', AT).toLowerCase()).to.not.include('msm-suspended');
     });
   });
 });
