@@ -12,13 +12,45 @@
 import { fail, ok } from '../codes.js';
 import { sha256 } from '../hashing.js';
 import { routingFor } from '../translation-config.js';
-import { LOCATIONS_FILE, TRANSLATION_FILE, siteOf } from '../paths.js';
-import { findLocation, sourcePage, targetLocations, targetPath } from '../tree.js';
+import { LOCATIONS_FILE, siteOf } from '../paths.js';
+import { findLocation, targetLocations, targetPath } from '../tree.js';
 import { JOBS_DIR } from './store.js';
 
 export const EXPECT_ORDER = [
   'up-to-date', 'create', 'update', 'conflicts-likely', 'skipped', 'blocked', 'forbidden',
 ];
+
+export function evaluateItem({
+  st, found, source, redacted, parentPending, conflictBehavior,
+}) {
+  const result = (expect, reasons = [], extra = {}) => ({
+    expect, reasons, destructive: false, suspended: false, ...extra,
+  });
+  if (redacted && !parentPending) return result('forbidden', ['forbidden-source']);
+  if (!parentPending && !source?.exists) return result('skipped', ['source-missing']);
+  if (st.relationState === 'suspended') return result('skipped', ['target-suspended'], { suspended: true });
+  if (conflictBehavior === 'create-only' && found.exists) return result('skipped', ['exists']);
+  if (!parentPending && source?.analysis?.markers) return result('blocked', ['source-pending-review']);
+  let expect = 'update';
+  const reasons = [];
+  if (!found.exists) expect = 'create';
+  else if (found.analysis?.markers) {
+    expect = 'conflicts-likely';
+    reasons.push('pending-review');
+  } else if (st.sync === 'current' && !parentPending) expect = 'up-to-date';
+  else if (st.customized === true || ['no-baseline', 'unknown'].includes(st.sync)) {
+    expect = 'conflicts-likely';
+  }
+  const destructive = conflictBehavior === 'overwrite' && found.exists
+    && expect !== 'up-to-date' && st.customized !== false;
+  return result(expect, reasons, { destructive });
+}
+
+export async function jobInFlight(indexStore, location, path, selfJobId = null) {
+  const stored = await indexStore.read(location.site, location).catch(() => null);
+  return (stored?.index.jobs ?? []).some((entry) => entry.ref.jobId !== selfJobId
+    && entry.items?.includes(path));
+}
 
 const baseOf = (tag) => String(tag).split('-')[0].toLowerCase();
 
@@ -58,7 +90,7 @@ export async function currentETags(deps, row) {
 
 export default function createPlanner(deps) {
   const {
-    org, api, config, status, indexStore, clock, user, allowlist, legacy,
+    api, config, status, indexStore, clock, user, gates,
   } = deps;
 
   async function expand(pages) {
@@ -80,16 +112,15 @@ export default function createPlanner(deps) {
   }
 
   async function plan(intent) {
-    if (allowlist && !allowlist.includes(org)) {
-      return fail('org-not-allowed', `The org ${org} is not enabled for planning.`);
-    }
+    const closed = gates.orgGate();
+    if (closed) return closed;
     if (intent?.action !== 'translate') {
       return fail('not-implemented', `The action ${intent?.action} is not implemented yet.`);
     }
     if (!intent.pages) return fail('config-invalid', 'The intent names no pages.');
     const cascade = intent.cascade !== false;
     const infos = new Map();
-    const gates = new Map();
+    const siteGates = new Map();
     const permissions = new Map();
     const indexes = new Map();
     const { model, partial } = await config.tree();
@@ -107,16 +138,8 @@ export default function createPlanner(deps) {
     };
 
     const gate = (site) => {
-      if (!gates.has(site)) {
-        gates.set(site, (async () => {
-          const found = await legacy.detect(site);
-          if (found.legacy && !found.migrated) {
-            return fail('legacy-config-not-migrated', `The site ${site} has the old loc config and is not migrated.`, { site });
-          }
-          return null;
-        })());
-      }
-      return gates.get(site);
+      if (!siteGates.has(site)) siteGates.set(site, gates.site(site));
+      return siteGates.get(site);
     };
 
     const allowed = (site, path) => {
@@ -193,27 +216,19 @@ export default function createPlanner(deps) {
       } = inspected;
       item.target = { exists: found.exists, etag: found.etag ?? null, relationState: st.relationState };
       item.source.etag = source?.etag ?? null;
-      if (redacted && !parentPending) return stop('forbidden', 'forbidden-source');
-      if (!parentPending && !source?.exists) return stop('skipped', 'source-missing');
-      if (st.relationState === 'suspended') {
-        return { item: { ...item, expect: 'skipped', reasons: ['target-suspended'] }, suspended: true };
+      const verdict = evaluateItem({
+        st, found, source, redacted, parentPending, conflictBehavior: item.conflictBehavior,
+      });
+      if (!['skipped', 'forbidden', 'blocked'].includes(verdict.expect)
+        && await inFlight(target, path)) {
+        return stop('blocked', 'job-in-flight');
       }
-      if (item.conflictBehavior === 'create-only' && found.exists) return stop('skipped', 'exists');
-      if (!parentPending && source?.analysis?.markers) return stop('blocked', 'source-pending-review');
-      if (await inFlight(target, path)) return stop('blocked', 'job-in-flight');
-      let expect = 'update';
-      const reasons = [];
-      if (!found.exists) expect = 'create';
-      else if (found.analysis?.markers) {
-        expect = 'conflicts-likely';
-        reasons.push('pending-review');
-      } else if (st.sync === 'current' && !parentPending) expect = 'up-to-date';
-      else if (st.customized === true || ['no-baseline', 'unknown'].includes(st.sync)) {
-        expect = 'conflicts-likely';
-      }
-      const destructive = item.conflictBehavior === 'overwrite' && found.exists
-        && expect !== 'up-to-date' && st.customized !== false;
-      return { item: { ...item, expect, reasons, destructive }, suspended: false };
+      return {
+        item: {
+          ...item, expect: verdict.expect, reasons: verdict.reasons, destructive: verdict.destructive,
+        },
+        suspended: verdict.suspended,
+      };
     }
 
     async function visit({
@@ -313,5 +328,5 @@ export default function createPlanner(deps) {
     return ok({ plan: result });
   }
 
-  return { plan, info: (site) => deps.config.read(site), sourcePage, TRANSLATION_FILE };
+  return { plan };
 }

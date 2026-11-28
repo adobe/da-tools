@@ -84,5 +84,10 @@ export default function createApi({
     };
   }
 
-  return { backend, listSites };
+  async function orgStat(path) {
+    const response = await fetch(`${daAdmin}/source/${org}${path}`, { method: 'HEAD', cache: 'no-store' });
+    return { ok: response.ok, status: response.status, exists: response.ok };
+  }
+
+  return { backend, listSites, orgStat };
 }

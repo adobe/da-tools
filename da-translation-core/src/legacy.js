@@ -18,13 +18,16 @@ const MARKER = 'migratedfrom';
 export default function createLegacyDetector({ api, config }) {
   async function detect(site) {
     const backend = await api.backend(site);
-    const [old, active, file, access] = await Promise.all([
+    const [old, orgOld, active, file, access] = await Promise.all([
       backend.source.stat({ site, path: OLD_CONFIG }),
+      api.orgStat ? api.orgStat(OLD_CONFIG) : { ok: false, status: 404, exists: false },
       backend.source.list({ site, path: OLD_ACTIVE }),
       config.readSheet(site, LOCATIONS_FILE),
       backend.permissions({ site, path: LOCATIONS_FILE }),
     ]);
-    const sources = old.exists ? ['loc-site'] : [];
+    const readable = (result) => result.ok || result.status === 404;
+    const unreadable = !readable(old) || !readable(orgOld) || !readable(active) || !readable(file);
+    const sources = [...(old.exists ? ['loc-site'] : []), ...(orgOld.exists && !old.exists ? ['loc-org'] : [])];
     const activeProjects = (active.items ?? []).filter((item) => !item.isFolder)
       .map((item) => item.path);
     const migrated = (file.sheet?.tabs.meta ?? [])
@@ -35,7 +38,7 @@ export default function createLegacyDetector({ api, config }) {
       ...(migrated ? ['already-migrated'] : []),
     ];
     return {
-      legacy: sources.length > 0, sources, activeProjects, blockers, migrated,
+      legacy: sources.length > 0, sources, activeProjects, blockers, migrated, unreadable,
     };
   }
 

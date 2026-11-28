@@ -146,16 +146,16 @@ describe('destructive items', () => {
     { path: '/de', language: 'de', source: '/en', modes: 'translate', conflictBehaviors: 'overwrite' },
   ];
 
-  it('waits for a confirmation at apply time even when the plan was confirmed', async () => {
+  it('applies a destructive translation the plan confirmed while the target is unchanged', async () => {
     const { core, da } = await setup({ rows });
     da.seed('global', DE, page('Mine'));
     const { plan } = await core.plan(intent());
     expect(plan.items[0].destructive).to.equal(true);
     const { jobs: [job] } = await core.execute(plan, { confirm: true });
-    const waiting = await finish(core, job);
-    expect(waiting.items[0]).to.deep.include({ state: 'translating', reasons: ['needs-confirmation'], destructive: true });
-    expect(waiting.state).to.equal('paused');
-    expect(da.read('global', DE)).to.equal(page('Mine'));
+    expect(job.confirmed).to.deep.equal([{ key: 'global:/de/a.html', targetEtag: plan.items[0].target.etag }]);
+    const done = await finish(core, job);
+    expect(done.state).to.equal('done');
+    expect(da.read('global', DE)).to.include('WELCOME');
   });
 
   it('needs confirmDestructive for a target that changed after the plan', async () => {

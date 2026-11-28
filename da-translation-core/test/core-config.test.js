@@ -36,12 +36,14 @@ function world() {
 describe('construction', () => {
   it('requires org, fetch, merge and a canonicalizer', () => {
     const da = createFakeDa();
+    const base = { org: 'o', fetch: da.fetch, allowlist: '*' };
     expect(() => createCore()).to.throw(TypeError);
-    expect(() => createCore({ org: 'o', fetch: da.fetch })).to.throw(/merge/);
-    expect(() => createCore({ org: 'o', fetch: da.fetch, merge })).to.throw(/canonicalize/);
-    expect(() => createCore({
-      org: 'o', fetch: da.fetch, merge, parser: { canonicalize },
-    })).to.not.throw();
+    expect(() => createCore({ ...base, allowlist: undefined })).to.throw(/allowlist/);
+    expect(() => createCore({ ...base, allowlist: 'org' })).to.throw(/allowlist/);
+    expect(() => createCore(base)).to.throw(/merge/);
+    expect(() => createCore({ ...base, merge })).to.throw(/canonicalize/);
+    expect(() => createCore({ ...base, merge, parser: { canonicalize } })).to.not.throw();
+    expect(() => createCore({ ...base, allowlist: ['o'], merge, canonicalize })).to.not.throw();
   });
 
   it('leaves the C2 methods unimplemented, with a code', async () => {

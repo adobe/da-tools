@@ -12,6 +12,7 @@
 import { fail, ok } from './codes.js';
 import createLegacyDetector from './legacy.js';
 import createJobs from './jobs/index.js';
+import createGates from './jobs/gates.js';
 import createApi from './backend/index.js';
 import createConfigService from './config-service.js';
 import createStatusService from './status-service.js';
@@ -52,6 +53,9 @@ export default function createCore({
   log = () => {},
 } = {}) {
   if (!org || typeof fetch !== 'function') throw new TypeError('createCore requires org and fetch');
+  if (allowlist !== '*' && !Array.isArray(allowlist)) {
+    throw new TypeError('createCore requires allowlist: an array of orgs, or \'*\'');
+  }
   if (!merge || typeof merge.parse !== 'function' || typeof merge.getBlockHashes !== 'function') {
     throw new TypeError('createCore requires merge, a DaMerge instance');
   }
@@ -102,8 +106,7 @@ export default function createCore({
     sleep,
     user,
     log,
-    allowlist,
-    legacy,
+    gates: createGates({ org, allowlist, legacy }),
     view: jobView,
   });
 

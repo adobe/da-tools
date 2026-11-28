@@ -145,18 +145,35 @@ describe('translate failures', () => {
     expect(job.items[0].connectorRef).to.equal(undefined);
   });
 
-  it('keeps items pending on a rate limit and submits again on the next advance', async () => {
-    const { core, vendor } = await setup();
+  it('holds items back on a rate limit and submits once, then again after the retry time', async () => {
+    const clock = { now: Date.now() };
+    const { core, vendor, da } = await setup({ extra: { clock: () => clock.now } });
+    da.state.serverNow = () => clock.now;
     let limited = true;
-    vendor.state.override = ({ method, url }) => (limited && method === 'POST' && url.endsWith('/jobs') ? json(429, {}, { 'retry-after': '5' }) : null);
+    let posts = 0;
+    vendor.state.override = ({ method, url }) => {
+      if (!(method === 'POST' && url.endsWith('/jobs'))) return null;
+      posts += 1;
+      return limited ? json(429, {}, { 'retry-after': '5' }) : null;
+    };
     const { plan } = await core.plan(intent());
     const { jobs: [job] } = await core.execute(plan);
+    expect(posts).to.equal(1);
+    expect(job.connectorJobs).to.deep.equal([]);
     expect(job.items[0].state).to.equal('pending');
-    expect(job.state).to.equal('paused');
+    expect(job.items[0].retryAt).to.be.a('number');
+    expect(job.items[0].connectorRef).to.equal(undefined);
+    expect(job.state).to.equal('waiting');
+    const early = await core.jobs.advance(ref(job));
+    expect(posts).to.equal(1);
+    expect(early.job.items[0].state).to.equal('pending');
     limited = false;
+    clock.now += 10 * 1000;
     const next = await core.jobs.advance(ref(job));
+    expect(posts).to.equal(2);
     expect(next.job.items[0].state).to.equal('translating');
-    expect(next.job.connectorJobs.filter((entry) => entry.submit === 'submitted')).to.have.length(1);
+    expect(next.job.items[0].retryAt).to.equal(undefined);
+    expect(next.job.connectorJobs).to.have.length(1);
   });
 
   it('maps gateway refusals to item states', async () => {
@@ -181,7 +198,9 @@ describe('translate failures', () => {
     const { plan } = await core.plan(intent());
     const { jobs: [job] } = await core.execute(plan);
     expect(job.items[0].state).to.equal('pending');
-    expect(job.state).to.equal('paused');
+    expect(job.items[0].retryAt).to.be.a('number');
+    expect(job.connectorJobs).to.deep.equal([]);
+    expect(job.state).to.equal('waiting');
   });
 
   it('fails the items when the vendor job is gone', async () => {

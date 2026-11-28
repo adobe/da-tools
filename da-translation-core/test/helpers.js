@@ -266,7 +266,7 @@ export const sheet = (tabs) => JSON.stringify({
 export async function makeCore(da, options = {}) {
   const { default: createCore } = await import('../src/core.js');
   return createCore({
-    org: 'org', fetch: da.fetch, merge, canonicalize, ...options,
+    org: 'org', fetch: da.fetch, merge, canonicalize, allowlist: '*', ...options,
   });
 }
 

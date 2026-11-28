@@ -16,10 +16,14 @@ import createRunner from './runner.js';
 import createJobStore, { ACTIVE_STATES, JOBS_DIR, isActive } from './store.js';
 
 const RETRYABLE = ['failed', 'stale-plan'];
+const RETRY_BLOCKS = [
+  'config-changed', 'config-invalid', 'parent-failed', 'job-in-flight', 'vendor-sign-in-required',
+  'secret-missing', 'secret-key-retired', 'connector-unavailable',
+];
 const randomId = () => globalThis.crypto.randomUUID().replace(/-/g, '').slice(0, 10);
 
 export default function createJobs(base) {
-  const { clock, user, allowlist } = base;
+  const { clock, user, gates } = base;
   const store = createJobStore({ api: base.api, clock });
   const view = base.view ?? new Map();
   const deps = {
@@ -85,14 +89,15 @@ export default function createJobs(base) {
   });
 
   async function execute(plan, options = {}) {
-    if (allowlist && !allowlist.includes(base.org)) {
-      return fail('org-not-allowed', `The org ${base.org} is not enabled for execution.`);
-    }
     if ((await planFingerprint(plan)) !== plan.fingerprint) {
       return fail('stale-plan', 'The plan does not match its fingerprint.');
     }
-    if (plan.confirm?.required && !options.confirm) {
-      return fail('needs-confirmation', plan.confirm.message);
+    const refused = await gates.check(plan.items.map((item) => item.site));
+    if (refused) return refused;
+    const destructive = plan.items.filter((item) => item.destructive);
+    if (destructive.length && !options.confirm) {
+      const noun = destructive.length === 1 ? 'page' : 'pages';
+      return fail('needs-confirmation', `${destructive.length} ${noun} with local edits will be overwritten.`);
     }
     const moved = (await Promise.all(plan.snapshot.map(async (row) => (
       JSON.stringify(await currentETags(deps, row)) !== JSON.stringify(row.configETags))))).some(Boolean);
@@ -116,6 +121,10 @@ export default function createJobs(base) {
         lease: null,
         archivedAt: null,
         intent: plan.intent,
+        confirmed: options.confirm
+          ? members.filter((item) => item.destructive && item.target.etag)
+            .map((item) => ({ key: item.key, targetEtag: item.target.etag }))
+          : [],
         snapshot: plan.snapshot.filter((row) => members.some((item) => item.locationId === row.locationId)),
         items: members.map(toJobItem),
         connectorJobs: [],
@@ -163,12 +172,11 @@ export default function createJobs(base) {
       if (written.ok) created.push(record);
       else notStarted.push(record.site);
     }));
-    const planConfirmed = new Map(plan.items.filter((item) => item.destructive)
-      .map((item) => [item.key, item.target.etag]));
     const finished = [];
+    await Promise.all(created.map((record) => runner.register(record)));
     await created.reduce(async (previous, record) => {
       await previous;
-      const result = await runner.advance(refOf(record), { budgetMs: options.budgetMs, planConfirmed });
+      const result = await runner.advance(refOf(record), { budgetMs: options.budgetMs });
       options.onProgress?.({ job: result.ok ? result.job : record });
       finished.push(result.ok ? result.job : record);
     }, Promise.resolve());
@@ -273,8 +281,7 @@ export default function createJobs(base) {
       job.items.forEach((item) => {
         const selected = !items || items.includes(item.key);
         const retryable = RETRYABLE.includes(item.state)
-          || (item.state === 'blocked'
-            && ['config-changed', 'config-invalid', 'parent-failed'].some((code) => item.reasons.includes(code)));
+          || (item.state === 'blocked' && RETRY_BLOCKS.some((code) => item.reasons.includes(code)));
         if (!selected || !retryable) return;
         const entry = item.connectorRef === undefined ? null : job.connectorJobs[item.connectorRef];
         const now = fresh.get(item.key);
@@ -282,7 +289,11 @@ export default function createJobs(base) {
           item.expect = now.exists ? 'update' : 'create';
           item.target = { etag: now.exists ? now.etag : null, exists: Boolean(now.exists) };
         }
-        if (entry?.submit === 'submitted' && item.state === 'stale-plan') {
+        const lang = job.snapshot.find((row) => row.locationId === item.locationId)?.language ?? null;
+        const vendorFailed = lang && entry?.status[lang]?.status === 'failed';
+        const resubmit = !entry || entry.submit !== 'submitted' || vendorFailed
+          || item.reasons.includes('not-found');
+        if (!resubmit) {
           item.state = 'translating';
         } else {
           delete item.connectorRef;
