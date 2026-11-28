@@ -183,3 +183,61 @@ describe('follow-up the advancer cannot create', () => {
     expect(again.job.followUps[0]).to.deep.include({ state: 'pending', reasons: ['advancer-forbidden'] });
   });
 });
+
+describe('submit attempts', () => {
+  it('fails an item after three submit attempts, and retry starts over', async () => {
+    const clock = { now: Date.now() };
+    const { core, vendor, da } = await setup({ extra: { clock: () => clock.now } });
+    da.state.serverNow = () => clock.now;
+    let attempts = 0;
+    vendor.state.override = ({ method, url }) => {
+      if (!(method === 'POST' && url.endsWith('/jobs'))) return null;
+      attempts += 1;
+      return json(500, {});
+    };
+    const { plan } = await core.plan(intent());
+    let { jobs: [job] } = await core.execute(plan);
+    for (let i = 0; i < 6; i += 1) {
+      clock.now += 6 * 60 * 1000;
+      job = (await core.jobs.advance(ref(job))).job;
+    }
+    expect(attempts).to.equal(3);
+    expect(job.items[0]).to.deep.include({ state: 'failed', reasons: ['vendor-error'] });
+    expect(job.state).to.equal('done-with-issues');
+    vendor.state.override = null;
+    const retried = await core.jobs.retry(ref(job));
+    const done = await finish(core, retried.job);
+    expect(done.state).to.equal('done');
+  });
+
+  it('does not count rate-limited submits as attempts', async () => {
+    const clock = { now: Date.now() };
+    const { core, vendor, da } = await setup({ extra: { clock: () => clock.now } });
+    da.state.serverNow = () => clock.now;
+    vendor.state.override = ({ method, url }) => (method === 'POST' && url.endsWith('/jobs') ? json(429, {}) : null);
+    const { plan } = await core.plan(intent());
+    let { jobs: [job] } = await core.execute(plan);
+    for (let i = 0; i < 5; i += 1) {
+      clock.now += 6 * 60 * 1000;
+      job = (await core.jobs.advance(ref(job))).job;
+    }
+    expect(job.items[0].state).to.equal('pending');
+    vendor.state.override = null;
+    clock.now += 6 * 60 * 1000;
+    expect((await finish(core, job)).state).to.equal('done');
+  });
+
+  it('adds no connector entry per advance while the vendor sign-in is missing', async () => {
+    const { core, gateway } = await setup();
+    gateway.state.refuse = { status: 409, error: 'vendor-sign-in-required' };
+    const { plan } = await core.plan(intent());
+    let { jobs: [job] } = await core.execute(plan);
+    for (let i = 0; i < 5; i += 1) job = (await core.jobs.advance(ref(job))).job;
+    expect(job.connectorJobs).to.deep.equal([]);
+    expect(job.items[0]).to.deep.include({ state: 'blocked', reasons: ['vendor-sign-in-required'] });
+    gateway.state.refuse = null;
+    const done = await finish(core, job);
+    expect(done.state).to.equal('done');
+    expect(done.connectorJobs).to.have.length(1);
+  });
+});

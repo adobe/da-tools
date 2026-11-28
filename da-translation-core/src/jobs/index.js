@@ -325,6 +325,7 @@ export default function createJobs(base) {
         const resubmit = !entry || entry.submit !== 'submitted' || item.vendorFailed
           || item.reasons.includes('not-found');
         delete item.vendorFailed;
+        delete item.submitAttempts;
         if (!resubmit) {
           item.state = 'translating';
         } else {
@@ -351,6 +352,7 @@ export default function createJobs(base) {
       members.forEach((item) => {
         if (choice === 'resubmit') {
           delete item.connectorRef;
+          delete item.submitAttempts;
           item.state = 'pending';
           item.reasons = [];
         } else {

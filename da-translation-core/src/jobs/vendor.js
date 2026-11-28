@@ -13,12 +13,18 @@ import { applyDnt, restoreDnt } from '../dnt.js';
 import { routingFor } from '../translation-config.js';
 import {
   CALL_TIMEOUT_MS, RETRIES, OPEN, WAIT_CODES, AMBIGUOUS_CODES, AMBIGUOUS_GATEWAY,
-  DEFAULT_RETRY_SECONDS, now, fullPath,
+  ACTIVE_BLOCKS, DEFAULT_RETRY_SECONDS, now, fullPath,
 } from './helpers.js';
 import { relationship } from './apply.js';
 import { LEASE_MARGIN_MS } from './store.js';
 
 const SETTLE_MS = 5 * 60 * 1000;
+const MAX_SUBMITS = 3;
+
+const uncount = (item) => {
+  item.submitAttempts -= 1;
+  if (item.submitAttempts <= 0) delete item.submitAttempts;
+};
 
 export function classify(result) {
   const codes = (result.gatewayErrors ?? []).map((entry) => entry.code);
@@ -68,6 +74,7 @@ export default function createVendor(deps, h) {
     const seconds = retryAfter ?? DEFAULT_RETRY_SECONDS;
     list.forEach((item) => {
       delete item.connectorRef;
+      uncount(item);
       h.setItem(ctx, item, 'pending');
       item.retryAt = now(ctx) + seconds * 1000;
     });
@@ -161,18 +168,38 @@ export default function createVendor(deps, h) {
       entry.submit = 'submitted';
       entry.submittedAt = clock();
       ctx.polled.add(one.index);
-      list.forEach((member) => h.setItem(ctx, member.item, 'translating'));
+      list.forEach((member) => {
+        delete member.item.submitAttempts;
+        h.setItem(ctx, member.item, 'translating');
+      });
       return 'ok';
     }
     const verdict = classify(result);
     if (verdict.kind === 'ambiguous') return 'ambiguous';
     if (verdict.kind === 'wait') return { wait: verdict.retryAfter };
     entry.submit = 'abandoned';
+    const blocked = verdict.state === 'blocked' && ACTIVE_BLOCKS.includes(verdict.reason);
     list.forEach((member) => {
       delete member.item.connectorRef;
+      uncount(member.item);
       h.setItem(ctx, member.item, verdict.state, [verdict.reason]);
     });
-    return 'failed';
+    return blocked ? 'dropped' : 'failed';
+  }
+
+  function removeDropped(ctx, sent) {
+    if (!sent.some((one) => one.dropped)) return;
+    const base = sent[0].index;
+    const kept = sent.filter((one) => !one.dropped);
+    const polled = kept.map((one) => ctx.polled.has(one.index));
+    sent.forEach((one) => ctx.polled.delete(one.index));
+    ctx.job.connectorJobs.splice(base, sent.length, ...kept.map((one) => one.entry));
+    kept.forEach((one, at) => {
+      one.list.forEach(({ item }) => {
+        if (item.connectorRef === one.index) item.connectorRef = base + at;
+      });
+      if (polled[at]) ctx.polled.add(base + at);
+    });
   }
 
   async function submitTranslations(ctx) {
@@ -215,7 +242,10 @@ export default function createVendor(deps, h) {
       };
       ctx.job.connectorJobs.push(entry);
       const index = ctx.job.connectorJobs.length - 1;
-      list.forEach((one) => { one.item.connectorRef = index; });
+      list.forEach((one) => {
+        one.item.connectorRef = index;
+        one.item.submitAttempts = (one.item.submitAttempts ?? 0) + 1;
+      });
       return {
         entry, index, docs: batch.docs, list,
       };
@@ -232,6 +262,8 @@ export default function createVendor(deps, h) {
       if (outcome === 'skipped') {
         stopAt = at;
         hold = {};
+      } else if (outcome === 'dropped') {
+        prepared[at].dropped = true;
       } else if (outcome === 'ambiguous') {
         stopAt = at + 1;
       } else if (typeof outcome === 'object') {
@@ -245,6 +277,7 @@ export default function createVendor(deps, h) {
       const held = unsent.flatMap((one) => one.list.map((member) => member.item));
       holdBack(ctx, held, hold?.retryAfter);
     }
+    removeDropped(ctx, prepared.slice(0, stopAt));
     await h.save(ctx);
     return true;
   }
@@ -270,14 +303,18 @@ export default function createVendor(deps, h) {
           entry.submit = 'abandoned';
           list.forEach((item) => {
             delete item.connectorRef;
-            h.setItem(ctx, item, 'pending');
+            if (item.submitAttempts >= MAX_SUBMITS) h.setItem(ctx, item, 'failed', ['vendor-error']);
+            else h.setItem(ctx, item, 'pending');
           });
         }
       } else if (result.ok) {
         entry.state = result.result.state ?? null;
         entry.submit = 'submitted';
         entry.submittedAt = clock();
-        list.forEach((item) => h.setItem(ctx, item, 'translating'));
+        list.forEach((item) => {
+          delete item.submitAttempts;
+          h.setItem(ctx, item, 'translating');
+        });
       } else if (result.error?.code === 'not-implemented') {
         entry.submit = 'uncertain';
         list.forEach((item) => h.setItem(ctx, item, 'translating', ['submission-uncertain']));
