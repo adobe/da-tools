@@ -357,11 +357,25 @@ export async function createFakeGateway({ da, vendor, manifest, connector }) {
   };
   const egress = [];
   const state = { refuse: null };
+  const refuse = (status, error) => new Response(JSON.stringify({ error, message: error }), { status });
+  const enforce = (body) => {
+    const { scope, connector: who, request } = body;
+    if (scope?.org !== 'org' || !scope.site || !da.state.sites[scope.site]) return refuse(403, 'scope-invalid');
+    if (!Array.isArray(scope.locations) || !scope.locations.length) return refuse(403, 'scope-required');
+    if (scope.locations.some((path) => typeof path !== 'string' || !path.startsWith('/') || path.includes('..'))) {
+      return refuse(403, 'scope-invalid');
+    }
+    if (who?.id !== manifest.id || who?.version !== manifest.version) return refuse(403, 'connector-not-allowed');
+    if (!manifest.egressHosts.includes(new URL(request.url).hostname)) return refuse(403, 'egress-denied');
+    return null;
+  };
   const fetch = async (url, init = {}) => {
     if (url === 'https://gw.test/connectors') return new Response(JSON.stringify({ connectors: { sample: manifest } }));
     if (url === 'https://gw.test/egress') {
       const body = JSON.parse(init.body);
       egress.push(body);
+      const refusal = enforce(body);
+      if (refusal) return refusal;
       if (state.refuse) {
         return new Response(JSON.stringify({ error: state.refuse.error, message: state.refuse.error }), { status: state.refuse.status });
       }

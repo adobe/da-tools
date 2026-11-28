@@ -21,8 +21,10 @@ export const SRC = '/en/a.html';
 export const DE = '/de/a.html';
 export const JOBS = '/.da/loc/jobs';
 
-export async function setup({ rows, extra = {}, vendorOptions = {} } = {}) {
-  const da = createFakeDa({ sites: { global: {} } });
+export async function setup({
+  rows, extra = {}, vendorOptions = {}, hlx6 = false,
+} = {}) {
+  const da = createFakeDa({ sites: { global: { hlx6 } } });
   da.seed('global', LOC, sheet({
     locations: rows ?? [
       { path: '/en', language: 'en-US' },

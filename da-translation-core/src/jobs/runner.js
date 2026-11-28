@@ -111,8 +111,10 @@ export default function createRunner(base) {
       item.destructive = verdict.destructive;
       item.target = { etag: inspected.target.etag ?? null, exists: inspected.target.exists };
       item.source.etag = inspected.source?.etag ?? null;
-      const states = { skipped: 'skipped', forbidden: 'forbidden', blocked: 'blocked' };
-      h.setItem(ctx, item, states[verdict.expect] ?? 'pending', states[verdict.expect] ? verdict.reasons : []);
+      const states = {
+        skipped: 'skipped', forbidden: 'forbidden', blocked: 'blocked', 'up-to-date': 'up-to-date',
+      };
+      h.setItem(ctx, item, states[verdict.expect] ?? 'pending', ['skipped', 'forbidden', 'blocked'].includes(verdict.expect) ? verdict.reasons : []);
     }));
   }
 

@@ -37,6 +37,8 @@ export function evaluateItem({
   else if (found.analysis?.markers) {
     expect = 'conflicts-likely';
     reasons.push('pending-review');
+  } else if (parentPending && st.relationState === 'independent') {
+    expect = 'conflicts-likely';
   } else if (st.sync === 'current' && !parentPending) expect = 'up-to-date';
   else if (st.customized === true || ['no-baseline', 'unknown'].includes(st.sync)) {
     expect = 'conflicts-likely';
