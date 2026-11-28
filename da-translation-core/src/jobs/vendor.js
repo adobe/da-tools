@@ -278,7 +278,7 @@ export default function createVendor(deps, h) {
         entry.submit = 'submitted';
         entry.submittedAt = clock();
         list.forEach((item) => h.setItem(ctx, item, 'translating'));
-      } else {
+      } else if (result.error?.code === 'not-implemented') {
         entry.submit = 'uncertain';
         list.forEach((item) => h.setItem(ctx, item, 'translating', ['submission-uncertain']));
       }

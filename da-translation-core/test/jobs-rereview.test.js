@@ -138,3 +138,26 @@ describe('retry of one failed document', () => {
     expect(posts(vendor)).to.equal(2);
   });
 });
+
+describe('reconcile errors', () => {
+  it('keeps the submission pending after a transient reconcile error', async () => {
+    const { core, vendor } = await setup();
+    let first = true;
+    vendor.state.override = ({ method, url }) => {
+      if (method === 'POST' && url.endsWith('/jobs') && first) {
+        first = false;
+        return json(500, {});
+      }
+      if (method === 'GET' && url.includes('/jobs?name=')) return json(429, {}, { 'retry-after': '5' });
+      return null;
+    };
+    const { plan } = await core.plan(intent());
+    const { jobs: [job] } = await core.execute(plan);
+    const next = await core.jobs.advance(ref(job));
+    expect(next.job.connectorJobs.map((entry) => entry.submit)).to.deep.equal(['pending']);
+    expect(next.job.items[0].reasons).to.not.include('submission-uncertain');
+    vendor.state.override = ({ method, url }) => (method === 'GET' && url.includes('/jobs?name=') ? json(500, {}) : null);
+    const again = await core.jobs.advance(ref(job));
+    expect(again.job.connectorJobs.map((entry) => entry.submit)).to.deep.equal(['pending']);
+  });
+});

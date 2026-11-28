@@ -264,7 +264,7 @@ describe('uncertain submissions', () => {
   });
 
   it('marks a submission uncertain when the connector cannot reconcile, and resolves it', async () => {
-    const { core, da, vendor } = await setup();
+    const { core, da } = await setup({ without: ['reconcile'] });
     const { plan } = await core.plan(intent());
     const { jobs: [job] } = await core.execute(plan);
     const path = `${JOBS}/${job.jobId}.json`;
@@ -273,11 +273,9 @@ describe('uncertain submissions', () => {
     record.items[0].state = 'pending';
     record.state = 'paused';
     da.seed('global', path, JSON.stringify(record));
-    vendor.state.override = ({ method, url }) => (method === 'GET' && url.includes('?name=') ? json(500, {}) : null);
     const next = await core.jobs.advance(ref(job));
     expect(next.job.connectorJobs[0].submit).to.equal('uncertain');
     expect(next.job.items[0].reasons).to.deep.equal(['submission-uncertain']);
-    vendor.state.override = null;
     const resolved = await core.jobs.resolveSubmission(ref(job), 0, 'resubmit');
     expect(resolved.job.connectorJobs[0].submit).to.equal('abandoned');
     expect(resolved.job.items[0].state).to.equal('pending');

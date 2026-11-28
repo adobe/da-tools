@@ -43,7 +43,10 @@ const wire = (port) => {
     };
     try {
       const method = connector[data.method];
-      if (typeof method !== 'function') throw new Error('unknown method ' + data.method);
+      if (typeof method !== 'function') {
+        port.postMessage({ type: 'error', id: data.id, unsupported: true, message: 'unknown method ' + data.method });
+        return;
+      }
       port.postMessage({ type: 'result', id: data.id, result: await method(data.input, host) });
     } catch (error) {
       port.postMessage({ type: 'error', id: data.id, message: String(error?.message ?? error) });

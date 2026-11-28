@@ -233,7 +233,7 @@ export default function createConnectorHost({
     }
     if (outcome.type === 'error') {
       if (outcome.message === 'killed') return fail('timeout', 'The connector was stopped.');
-      return fail('vendor-error', outcome.message);
+      return fail(outcome.unsupported ? 'not-implemented' : 'vendor-error', outcome.message);
     }
     const { result } = outcome;
     if (isObject(result) && result.error) {

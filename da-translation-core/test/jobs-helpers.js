@@ -22,7 +22,7 @@ export const DE = '/de/a.html';
 export const JOBS = '/.da/loc/jobs';
 
 export async function setup({
-  rows, extra = {}, vendorOptions = {}, hlx6 = false,
+  rows, extra = {}, vendorOptions = {}, hlx6 = false, without = [],
 } = {}) {
   const da = createFakeDa({ sites: { global: { hlx6 } } });
   da.seed('global', LOC, sheet({
@@ -42,7 +42,11 @@ export async function setup({
   const vendor = createStubVendor();
   Object.assign(vendor.state, vendorOptions);
   const gateway = await createFakeGateway({
-    da, vendor, manifest, connector,
+    da,
+    vendor,
+    manifest,
+    connector: Object.fromEntries(Object.entries(connector)
+      .filter(([name]) => !without.includes(name))),
   });
   const connectors = createConnectorHost({
     org: 'org', gateway: 'https://gw.test', fetch: gateway.fetch, runtime: gateway.runtime,

@@ -43,9 +43,9 @@ function setup({
         options,
         killed: false,
         async call({ method, input, onMessage }) {
+          const fn = connector[method];
+          if (!fn) return { type: 'error', unsupported: true, message: `unknown method ${method}` };
           try {
-            const fn = connector[method];
-            if (!fn) throw new Error(`unknown method ${method}`);
             return { type: 'result', result: await fn(input, { message: onMessage }) };
           } catch (error) {
             return { type: 'error', message: error.message };
@@ -120,6 +120,11 @@ describe('connector host calls', () => {
     expect((await host.call({ connector: 'nope', method: 'languages', scope })).error.code).to.equal('connector-unavailable');
     expect((await host.call({ connector: 'sample', method: 'languages', scope: { site: 's', locations: [] } })).error.code).to.equal('scope-required');
     expect((await host.call({ connector: 'sample', method: 'languages' })).error.code).to.equal('scope-required');
+  });
+
+  it('reports a method the connector does not implement as not-implemented', async () => {
+    const { host } = setup({ connector: {} });
+    expect((await host.call({ connector: 'sample', method: 'reconcile', scope })).error.code).to.equal('not-implemented');
   });
 
   it('reuses one sandbox per connector version and replaces it on a new version', async () => {

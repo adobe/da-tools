@@ -176,6 +176,8 @@ describe('browser connector host', () => {
     const next = await host.call({ connector: 'probe', method: 'languages', input: {}, scope });
     expect(next.ok).to.equal(true);
     expect(frames()).to.equal(1);
+    const missing = await host.call({ connector: 'probe', method: 'reconcile', input: {}, scope });
+    expect(missing.error.code).to.equal('not-implemented');
   });
 
   it('accepts exactly one init message', async () => {

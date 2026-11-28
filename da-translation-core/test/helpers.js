@@ -343,6 +343,9 @@ export async function createFakeGateway({ da, vendor, manifest, connector }) {
       const sandbox = {
         killed: false,
         async call({ method, input, onMessage }) {
+          if (typeof connector[method] !== 'function') {
+            return { type: 'error', unsupported: true, message: `unknown method ${method}` };
+          }
           try {
             return { type: 'result', result: await connector[method](input, { message: onMessage }) };
           } catch (error) {
