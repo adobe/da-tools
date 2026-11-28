@@ -72,7 +72,6 @@ export default function createFollowUps(deps, h) {
       const access = await backend.permissions({ site: entry.site, path: JOBS_DIR });
       if (access.known && !access.write) {
         entry.reasons = ['advancer-forbidden'];
-        progress = true;
         return;
       }
       delete entry.reasons;

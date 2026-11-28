@@ -9,7 +9,9 @@
  * OF ANY KIND, either express or implied. See the License for the specific language
  * governing permissions and limitations under the License.
  */
-import { expect, page } from './helpers.js';
+import {
+  expect, page, sheet, LOC,
+} from './helpers.js';
 import { setup, SRC, DE } from './jobs-helpers.js';
 
 const intent = (extra = {}) => ({ action: 'translate', pages: [{ site: 'global', path: SRC }], ...extra });
@@ -159,5 +161,25 @@ describe('reconcile errors', () => {
     vendor.state.override = ({ method, url }) => (method === 'GET' && url.includes('/jobs?name=') ? json(500, {}) : null);
     const again = await core.jobs.advance(ref(job));
     expect(again.job.connectorJobs.map((entry) => entry.submit)).to.deep.equal(['pending']);
+  });
+});
+
+describe('follow-up the advancer cannot create', () => {
+  it('saves the reason without counting as progress', async () => {
+    const { core, da } = await setup({
+      rows: [{ path: '/en', language: 'en-US' }, { path: '/de', language: 'de', source: '/en', modes: 'translate' }],
+    });
+    da.state.sites.brand = {};
+    da.seed('brand', LOC, sheet({ locations: [{ path: '/', language: 'de', source: 'global:/de', modes: 'copy' }] }));
+    const { plan } = await core.plan(intent());
+    const { jobs: [job] } = await core.execute(plan);
+    da.deny('brand', '/.da/loc/jobs', { write: false });
+    const done = await finish(core, job);
+    const path = `/.da/loc/jobs/${job.jobId}.json`;
+    const puts = () => da.requests.filter((entry) => entry.method === 'PUT' && entry.url.includes(path)).length;
+    const before = puts();
+    const again = await core.jobs.advance(ref(done));
+    expect(puts() - before).to.equal(2);
+    expect(again.job.followUps[0]).to.deep.include({ state: 'pending', reasons: ['advancer-forbidden'] });
   });
 });
