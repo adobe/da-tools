@@ -458,3 +458,43 @@ describe('retry of an unresolved vendor entry', () => {
     expect(posts(vendor)).to.equal(1);
   });
 });
+
+describe('permanent reconcile errors', () => {
+  it('fails the items with the reason, and a retry reconciles again', async () => {
+    const {
+      core, vendor, job, rewrite,
+    } = await submitted();
+    rewrite((record) => {
+      unsaved(record);
+      record.items[0].state = 'pending';
+    });
+    vendor.state.override = ({ url }) => (url.includes('/jobs?name=') ? json(401, {}) : null);
+    const next = await core.jobs.advance(ref(job));
+    expect(next.job.items[0]).to.deep.include({ state: 'failed', reasons: ['auth-failed'] });
+    expect(next.job.connectorJobs[0].submit).to.equal('pending');
+    expect(next.job.state).to.equal('done-with-issues');
+    vendor.state.override = null;
+    const retried = await core.jobs.retry(ref(job));
+    const done = await finish(core, retried.job);
+    expect(done.state).to.equal('done');
+    expect(posts(vendor)).to.equal(1);
+  });
+
+  it('blocks the items on a missing secret and recovers once it is set', async () => {
+    const {
+      core, vendor, gateway, job, rewrite,
+    } = await submitted();
+    rewrite((record) => {
+      unsaved(record);
+      record.items[0].state = 'pending';
+    });
+    gateway.state.refuse = { status: 409, error: 'secret-missing' };
+    const next = await core.jobs.advance(ref(job));
+    expect(next.job.items[0]).to.deep.include({ state: 'blocked', reasons: ['secret-missing'] });
+    expect(next.job.state).to.equal('waiting');
+    gateway.state.refuse = null;
+    const done = await finish(core, next.job);
+    expect(done.state).to.equal('done');
+    expect(posts(vendor)).to.equal(1);
+  });
+});

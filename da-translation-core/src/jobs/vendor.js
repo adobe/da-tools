@@ -319,6 +319,11 @@ export default function createVendor(deps, h) {
       } else if (result.error?.code === 'not-implemented') {
         entry.submit = 'uncertain';
         list.forEach((item) => h.setItem(ctx, item, 'translating', ['submission-uncertain']));
+      } else {
+        const verdict = classify(result);
+        if (verdict.kind === 'state') {
+          list.forEach((item) => h.setItem(ctx, item, verdict.state, [verdict.reason]));
+        }
       }
     }, Promise.resolve());
     if (pending.length) await h.save(ctx);
