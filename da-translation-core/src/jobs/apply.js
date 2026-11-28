@@ -53,6 +53,13 @@ export default function createApply(deps, h) {
       parentPending: translated,
       conflictBehavior: item.conflictBehavior,
     });
+    if (translated) {
+      if (verdict.suspended) return { state: 'skipped', reasons: verdict.reasons };
+      if (item.expect === 'create' && inspected.target.exists) {
+        return { state: 'stale-plan', reasons: ['stale-plan'] };
+      }
+      return { verdict };
+    }
     const mapped = EXPECT_STATE[verdict.expect];
     if (mapped) return { state: mapped, reasons: verdict.reasons };
     if (EXPECT_ORDER.indexOf(verdict.expect) > EXPECT_ORDER.indexOf(item.expect)) {
