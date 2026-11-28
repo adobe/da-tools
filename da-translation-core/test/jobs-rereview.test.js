@@ -556,3 +556,27 @@ describe('overwrite of a target edited after the plan', () => {
     expect(da.read('global', AT)).to.include('LOCAL TWO');
   });
 });
+
+describe('retry of config and gateway blocks', () => {
+  const reasons = [
+    'connector-disabled', 'connector-not-allowed', 'secret-invalid', 'scope-invalid',
+    'translation-config-unreadable', 'translation-config-invalid',
+  ];
+
+  reasons.forEach((reason) => {
+    it(`retries an item blocked with ${reason}, reconciling first`, async () => {
+      const {
+        core, vendor, job, rewrite,
+      } = await submitted();
+      rewrite((record) => {
+        unsaved(record);
+        Object.assign(record.items[0], { state: 'blocked', reasons: [reason] });
+      });
+      const retried = await core.jobs.retry(ref(job));
+      expect(retried.job.items[0]).to.deep.include({ state: 'pending', connectorRef: 0 });
+      const next = await core.jobs.advance(ref(job));
+      expect(next.job.connectorJobs[0].submit).to.equal('submitted');
+      expect(posts(vendor)).to.equal(1);
+    });
+  });
+});

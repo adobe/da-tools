@@ -19,7 +19,9 @@ import createJobStore, { ACTIVE_STATES, JOBS_DIR, isActive } from './store.js';
 const RETRYABLE = ['failed', 'stale-plan'];
 const RETRY_BLOCKS = [
   'config-changed', 'config-invalid', 'parent-failed', 'job-in-flight', 'vendor-sign-in-required',
-  'secret-missing', 'secret-key-retired', 'connector-unavailable',
+  'secret-missing', 'secret-key-retired', 'connector-unavailable', 'connector-disabled',
+  'connector-not-allowed', 'secret-invalid', 'scope-invalid', 'translation-config-unreadable',
+  'translation-config-invalid',
 ];
 const randomId = () => globalThis.crypto.randomUUID().replace(/-/g, '').slice(0, 10);
 
