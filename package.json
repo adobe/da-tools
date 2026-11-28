@@ -6,7 +6,8 @@
   "type": "module",
   "workspaces": [
     "da-parser",
-    "da-merge"
+    "da-merge",
+    "da-translation-core"
   ],
   "scripts": {
     "test": "nx run-many -t test",

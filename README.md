@@ -8,6 +8,7 @@ A collection of tools for the [DA (Document Authoring)](https://da.live) platfor
 |------|-------------|
 | [da-parser](./da-parser) | Parser for converting DA Admin HTML to ProseMirror/YDoc format |
 | [da-merge](./da-merge) | Merge engine for DA copies: diff markup, smart merge, and smart overwrite |
+| [da-translation-core](./da-translation-core) | Core library for DA localization: config, tree, status, and the browser connector host |
 
 ## Getting Started
 
@@ -34,6 +35,7 @@ da-tools/
 │   ├── test/
 │   └── ...
 ├── da-merge/             # Merge engine for loc and MSM copies
+├── da-translation-core/  # Config, tree, status, connector host
 └── (future tools)
 ```
 

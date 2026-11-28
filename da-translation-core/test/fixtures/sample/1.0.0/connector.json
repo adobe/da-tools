@@ -1,0 +1,45 @@
+{
+  "id": "sample",
+  "version": "1.0.0",
+  "name": "Sample",
+  "contract": 1,
+  "entry": "connector.js",
+  "integrity": "sha384-YkSnem/1c66adKoI2Wmbsa/JIslfmt9PvWc3+HfeG+fZU1dRPKmRnHTJUa0arNHx",
+  "egressHosts": [
+    "api.sample.example.com"
+  ],
+  "credentials": [
+    {
+      "name": "apiKey",
+      "required": true
+    }
+  ],
+  "auth": {
+    "profile": "api-key-header",
+    "header": "x-api-key",
+    "credential": "apiKey"
+  },
+  "options": {
+    "type": "object",
+    "properties": {
+      "project": {
+        "type": "string",
+        "description": "Vendor project that receives the jobs."
+      }
+    },
+    "required": [
+      "project"
+    ]
+  },
+  "capabilities": {
+    "cancel": true,
+    "maxBatchItems": 100,
+    "maxBatchBytes": 5000000,
+    "formats": [
+      "html"
+    ],
+    "kinds": [
+      "html"
+    ]
+  }
+}
