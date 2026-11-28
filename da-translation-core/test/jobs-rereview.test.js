@@ -241,3 +241,58 @@ describe('submit attempts', () => {
     expect(done.connectorJobs).to.have.length(1);
   });
 });
+
+const NAMES = Array.from({ length: 12 }, (_, at) => `p${String(at).padStart(2, '0')}`);
+
+async function manyPages(rows) {
+  const clock = { now: Date.now() };
+  const ctx = await setup({ rows, extra: { clock: () => clock.now } });
+  ctx.da.state.serverNow = () => clock.now;
+  NAMES.forEach((name) => ctx.da.seed('global', `/en/${name}.html`, page(name)));
+  const { plan } = await ctx.core.plan({
+    action: 'translate',
+    pages: NAMES.map((name) => ({ site: 'global', path: `/en/${name}.html` })),
+  });
+  const { jobs: [job] } = await ctx.core.execute(plan);
+  return { ...ctx, job, clock };
+}
+
+describe('applying fetched results', () => {
+  it('applies at most four at a time and renews the lease as it goes', async () => {
+    const {
+      core, da, job, clock,
+    } = await manyPages();
+    const path = `/.da/loc/jobs/${job.jobId}.json`;
+    const real = da.fetch;
+    const left = [];
+    let active = 0;
+    let peak = 0;
+    da.fetch = async (input, init = {}) => {
+      const url = String(input.url ?? input);
+      if (!(init.method === 'PUT' && url.includes('/global/de/p'))) return real(input, init);
+      active += 1;
+      peak = Math.max(peak, active);
+      await new Promise((resolve) => { setTimeout(resolve, 50); });
+      left.push(JSON.parse(da.read('global', path)).lease.until - clock.now);
+      clock.now += 15 * 1000;
+      active -= 1;
+      return real(input, init);
+    };
+    const done = await finish(core, job);
+    expect(done.state).to.equal('done');
+    expect(left).to.have.length(12);
+    expect(peak).to.equal(4);
+    expect(Math.min(...left)).to.be.greaterThan(0);
+  });
+
+  it('holds a vendor retryAfter to at most one hour', async () => {
+    const clock = { now: Date.now() };
+    const { core, vendor, da } = await setup({ extra: { clock: () => clock.now } });
+    da.state.serverNow = () => clock.now;
+    vendor.state.override = ({ method, url }) => (method === 'POST' && url.endsWith('/jobs')
+      ? json(429, {}, { 'retry-after': '86400' }) : null);
+    const { plan } = await core.plan(intent());
+    const { jobs: [job] } = await core.execute(plan);
+    expect(job.items[0].retryAt - clock.now).to.be.within(3590 * 1000, 3600 * 1000);
+  });
+});

@@ -20,6 +20,7 @@ import { LEASE_MARGIN_MS } from './store.js';
 
 const SETTLE_MS = 5 * 60 * 1000;
 const MAX_SUBMITS = 3;
+const MAX_RETRY_SECONDS = 60 * 60;
 
 const uncount = (item) => {
   item.submitAttempts -= 1;
@@ -71,7 +72,7 @@ export default function createVendor(deps, h) {
   }
 
   function holdBack(ctx, list, retryAfter) {
-    const seconds = retryAfter ?? DEFAULT_RETRY_SECONDS;
+    const seconds = Math.min(retryAfter ?? DEFAULT_RETRY_SECONDS, MAX_RETRY_SECONDS);
     list.forEach((item) => {
       delete item.connectorRef;
       uncount(item);
@@ -380,17 +381,18 @@ export default function createVendor(deps, h) {
         return;
       }
       entry.state = got.result.state ?? entry.state;
-      await Promise.all(ready.map(async ({ item, id }) => {
+      await h.pool(ctx, ready, async ({ item, id }) => {
         const row = (got.result.items ?? [])
           .find((one) => one.id === id && one.lang === lang && one.html);
         if (!row) return;
+        await h.ensureLease(ctx, 60000);
         h.setItem(ctx, item, 'running');
         await apply(ctx, item, {
           html: restoreDnt({ merge, html: row.html }), revision: entry.sourceRevisions[item.key],
         });
         if (item.state === 'running') h.setItem(ctx, item, 'stale-plan', ['stale-plan']);
         progress = true;
-      }));
+      });
     }, Promise.resolve());
     await h.save(ctx);
     return progress;
