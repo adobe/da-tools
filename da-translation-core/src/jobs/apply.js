@@ -9,7 +9,8 @@
  * OF ANY KIND, either express or implied. See the License for the specific language
  * governing permissions and limitations under the License.
  */
-import { withMetadataRow } from '@adobe/da-merge';
+import { LOC_MARKERS, withMetadataRow } from '@adobe/da-merge';
+import { recordsSource } from '../status-compute.js';
 import { findLocation, sourcePage } from '../tree.js';
 import { EXPECT_ORDER, evaluateItem } from './plan.js';
 import { fullPath } from './helpers.js';
@@ -37,7 +38,7 @@ export default function createApply(deps, h) {
     org, api, status, merge, clock, user, sanitize,
   } = deps;
 
-  async function recheck(ctx, item, location, translated) {
+  async function recheck(ctx, item, location, translated, revision) {
     const inspected = await status.inspect(ctx.model, location, item.site, item.path);
     if (!inspected.ok) {
       const refused = inspected.error.details?.status === 403;
@@ -45,6 +46,10 @@ export default function createApply(deps, h) {
         state: refused ? 'forbidden' : 'failed', reasons: [refused ? 'forbidden-target' : 'backend-error'],
       };
     }
+    const { target, source } = inspected;
+    if (target.exists && target.etag !== item.target.etag && recordsSource({
+      translate: translated, source, target, revision,
+    })) return { landed: target };
     const verdict = evaluateItem({
       st: inspected.status,
       found: inspected.target,
@@ -66,6 +71,30 @@ export default function createApply(deps, h) {
       return { state: 'stale-plan', reasons: ['stale-plan'] };
     }
     return { verdict };
+  }
+
+  function recordApplied(ctx, item, location) {
+    h.setItem(ctx, item, item.report.needsReview > 0 ? 'needs-review' : 'done');
+    ctx.applied.push({
+      location,
+      path: item.path,
+      lastCopy: {
+        at: clock(),
+        by: user ?? null,
+        jobRef: { site: ctx.job.site, jobId: ctx.job.jobId },
+        counts: item.report,
+      },
+    });
+  }
+
+  async function adoptLanded(ctx, item, location) {
+    const page = await h.read(item.site, item.path);
+    if (!page.ok) return h.setItem(ctx, item, 'failed', ['backend-error']);
+    const open = merge.parse(page.text).querySelector(LOC_MARKERS)
+      ? merge.diffSummary(page.text).groups.length || 1 : 0;
+    item.report = { applied: 0, keptLocal: 0, needsReview: open };
+    item.target = { etag: page.etag ?? null, exists: true };
+    return recordApplied(ctx, item, location);
   }
 
   async function applyItem(ctx, item, options = {}, attempt = 0) {
@@ -93,7 +122,8 @@ export default function createApply(deps, h) {
         source = sanitize({ merge, html, sourceHtml: page.ok ? page.text : null });
       }
       if (item.expect !== 'create' && !target.exists) return h.setItem(ctx, item, 'stale-plan', ['stale-plan']);
-      const checked = await recheck(ctx, item, location, translated);
+      const checked = await recheck(ctx, item, location, translated, revision);
+      if (checked.landed) return adoptLanded(ctx, item, location);
       if (checked.state) return h.setItem(ctx, item, checked.state, checked.reasons);
       const { verdict } = checked;
       if (verdict.destructive && !h.confirmedFor(ctx, item, target.etag)) {
@@ -143,17 +173,7 @@ export default function createApply(deps, h) {
       if (!put.ok) return h.setItem(ctx, item, 'failed', ['backend-error']);
       item.target.etag = put.etag ?? null;
       item.target.exists = true;
-      h.setItem(ctx, item, item.report.needsReview > 0 ? 'needs-review' : 'done');
-      ctx.applied.push({
-        location,
-        path: item.path,
-        lastCopy: {
-          at: clock(),
-          by: user ?? null,
-          jobRef: { site: ctx.job.site, jobId: ctx.job.jobId },
-          counts: item.report,
-        },
-      });
+      recordApplied(ctx, item, location);
       return undefined;
     }
   }

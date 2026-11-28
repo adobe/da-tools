@@ -54,6 +54,17 @@ function compare({
   };
 }
 
+export function recordsSource({
+  translate, source, target, revision,
+}) {
+  const meta = target.analysis?.meta ?? {};
+  if (translate) return Boolean(revision) && meta.translatesource === revision;
+  if (!meta.base || !source?.analysis) return false;
+  return !compare({
+    translate, meta, source, target,
+  }).behind;
+}
+
 function evaluate({
   location, translate, target, source, redacted, job,
 }) {

@@ -296,3 +296,96 @@ describe('applying fetched results', () => {
     expect(job.items[0].retryAt - clock.now).to.be.within(3590 * 1000, 3600 * 1000);
   });
 });
+
+async function dieAt(ctx, job, target, { landed }) {
+  const { core, da } = ctx;
+  const path = `/.da/loc/jobs/${job.jobId}.json`;
+  const real = da.fetch;
+  let record = null;
+  da.fetch = async (input, init = {}) => {
+    const url = String(input.url ?? input);
+    if (!(init.method === 'PUT' && url.endsWith(`/global${target}`))) return real(input, init);
+    record ??= JSON.parse(da.read('global', path));
+    return landed ? real(input, init) : new Response('', { status: 500 });
+  };
+  await finish(core, job);
+  da.fetch = real;
+  expect(record, `no write of ${target}`).to.not.equal(null);
+  const dead = record.items.find((one) => one.key === `global:${target}`);
+  dead.state = 'running';
+  record.state = 'running';
+  record.lease = { by: { client: 'dead' }, until: Date.now() - 1000 };
+  da.seed('global', path, JSON.stringify(record));
+  core.clearCache();
+}
+
+const writes = (da, target) => da.requests
+  .filter((entry) => entry.method === 'PUT' && entry.url.endsWith(`/global${target}`)).length;
+
+async function secondRun(behaviors) {
+  const ctx = await setup({ rows: cascadeRows(behaviors) });
+  const { core, da } = ctx;
+  const { jobs: [first] } = await core.execute((await core.plan(intent())).plan, { confirm: true });
+  await finish(core, first);
+  da.seed('global', SRC, page(['Welcome to Acme', 'Changed paragraph']));
+  core.clearCache();
+  const { plan } = await core.plan(intent());
+  const { jobs: [job] } = await core.execute(plan, { confirm: true });
+  return { ...ctx, job };
+}
+
+describe('items left running by a dead client', () => {
+  it('picks up a translate item and a copy item whose writes never landed', async () => {
+    const translate = await setup();
+    const { jobs: [job] } = await translate.core.execute((await translate.core.plan(intent())).plan);
+    await dieAt(translate, job, DE, { landed: false });
+    const done = await finish(translate.core, job);
+    expect(done.items[0].state).to.equal('done');
+    expect(translate.da.read('global', DE)).to.include('WELCOME');
+    const copy = await secondRun();
+    await dieAt(copy, copy.job, AT, { landed: false });
+    const copied = await finish(copy.core, copy.job);
+    expect(item(copied, AT_KEY).state).to.equal('done');
+    expect(copy.da.read('global', AT)).to.include('CHANGED');
+  });
+
+  it('does not report stale-plan for a translated create that already landed', async () => {
+    const ctx = await setup();
+    const { jobs: [job] } = await ctx.core.execute((await ctx.core.plan(intent())).plan);
+    await dieAt(ctx, job, DE, { landed: true });
+    const before = writes(ctx.da, DE);
+    const done = await finish(ctx.core, job);
+    expect(done.items[0].state).to.equal('done');
+    expect(done.state).to.equal('done');
+    expect(writes(ctx.da, DE)).to.equal(before);
+  });
+
+  it('does not report stale-plan for a merge copy that already landed with open review', async () => {
+    const ctx = await secondRun('merge');
+    await dieAt(ctx, ctx.job, AT, { landed: true });
+    const before = writes(ctx.da, AT);
+    const done = await finish(ctx.core, ctx.job);
+    expect(item(done, AT_KEY).state).to.equal('needs-review');
+    expect(writes(ctx.da, AT)).to.equal(before);
+  });
+
+  it('does not overwrite again after a destructive copy landed and the page was edited', async () => {
+    const ctx = await secondRun('overwrite');
+    await dieAt(ctx, ctx.job, AT, { landed: true });
+    ctx.da.seed('global', AT, ctx.da.read('global', AT).replace('CHANGED', 'EDITED AFTERWARDS'));
+    ctx.core.clearCache();
+    const before = writes(ctx.da, AT);
+    const done = await finish(ctx.core, ctx.job);
+    expect(item(done, AT_KEY).state).to.equal('done');
+    expect(writes(ctx.da, AT)).to.equal(before);
+    expect(ctx.da.read('global', AT)).to.include('EDITED AFTERWARDS');
+  });
+
+  it('does not report skipped for a create-only copy that already landed', async () => {
+    const ctx = await setup({ rows: cascadeRows('create-only') });
+    const { jobs: [job] } = await ctx.core.execute((await ctx.core.plan(intent())).plan);
+    await dieAt(ctx, job, AT, { landed: true });
+    const done = await finish(ctx.core, job);
+    expect(item(done, AT_KEY).state).to.equal('done');
+  });
+});

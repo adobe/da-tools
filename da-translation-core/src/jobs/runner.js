@@ -115,6 +115,13 @@ export default function createRunner(base) {
     }));
   }
 
+  function resumeInterrupted(ctx) {
+    ctx.job.items.filter((item) => item.state === 'running').forEach((item) => {
+      const entry = item.connectorRef === undefined ? null : ctx.job.connectorJobs[item.connectorRef];
+      h.setItem(ctx, item, entry?.submit === 'submitted' ? 'translating' : 'pending');
+    });
+  }
+
   async function checkSnapshot(ctx) {
     const rows = ctx.job.snapshot;
     const open = ctx.job.items.filter((item) => ['pending', 'translating'].includes(item.state));
@@ -235,6 +242,7 @@ export default function createRunner(base) {
     job.lease = { by: { client: h.client, user: user ?? null }, until: now(ctx) + LEASE_MS };
     job.state = 'running';
     try {
+      resumeInterrupted(ctx);
       await h.save(ctx);
       await checkSnapshot(ctx);
       unblock(ctx);
