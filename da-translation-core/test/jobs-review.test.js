@@ -24,7 +24,6 @@ const finish = async (core, job, rounds = 8) => {
   }
   return current;
 };
-const json = (status, body, headers = {}) => ({ status, headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
 const AT = '/de-at/a.html';
 const AT_KEY = `global:${AT}`;
 const cascadeRows = (behaviors = 'overwrite') => [
@@ -189,5 +188,269 @@ describe('translate follow-ups with other paths', () => {
     expect(da.read('brand', '/a.html')).to.include('WELCOME');
     expect(finished.connectorJobs[0].ids).to.deep.equal({ 'brand:/a.html': 'global:/de/a.html' });
     expect(JOBS).to.be.a('string');
+  });
+});
+
+const json = (status, body, headers = {}) => ({ status, headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+const posts = (vendor) => vendor.state.calls.filter((call) => call === 'POST /jobs').length;
+const counting = (vendor, answer) => {
+  const seen = { posts: 0 };
+  vendor.state.override = ({ method, url }) => {
+    if (!(method === 'POST' && url.endsWith('/jobs'))) return null;
+    seen.posts += 1;
+    return answer;
+  };
+  return seen;
+};
+
+describe('submit outcomes', () => {
+  it('stops after the first wait outcome and keeps no connector entries', async () => {
+    const { core, vendor, da } = await setup();
+    da.seed('global', '/en/b.html', page('B'));
+    da.seed('global', '/en/c.html', page('C'));
+    const seen = counting(vendor, json(429, {}, { 'retry-after': '5' }));
+    const { plan } = await core.plan({ action: 'translate', pages: { site: 'global', folder: '/en', recursive: true } });
+    const { jobs: [job] } = await core.execute(plan);
+    expect(seen.posts).to.equal(1);
+    expect(job.connectorJobs).to.deep.equal([]);
+    expect(job.items.every((one) => one.state === 'pending' && one.retryAt && one.connectorRef === undefined)).to.equal(true);
+  });
+
+  it('treats a vendor 5xx on submit as ambiguous: one POST, a pending entry, and a reconcile on the next advance', async () => {
+    const clock = { now: Date.now() };
+    const { core, vendor, da } = await setup({ extra: { clock: () => clock.now } });
+    da.state.serverNow = () => clock.now;
+    const seen = counting(vendor, json(500, {}));
+    const { plan } = await core.plan(intent());
+    const { jobs: [job] } = await core.execute(plan);
+    expect(seen.posts).to.equal(1);
+    expect(job.connectorJobs.map((entry) => entry.submit)).to.deep.equal(['pending']);
+    expect(job.items[0].connectorRef).to.equal(0);
+    const next = await core.jobs.advance(ref(job));
+    expect(seen.posts).to.equal(1);
+    expect(vendor.state.calls.some((call) => call.startsWith('GET /jobs'))).to.equal(true);
+    expect(next.job.connectorJobs).to.have.length(1);
+    clock.now += 6 * 60 * 1000;
+    const late = await core.jobs.advance(ref(job));
+    expect(late.job.connectorJobs.map((entry) => entry.submit)).to.deep.equal(['abandoned', 'pending']);
+    expect(seen.posts).to.equal(2);
+    expect(late.job.connectorJobs[1].submissionKey).to.not.equal(late.job.connectorJobs[0].submissionKey);
+  });
+});
+
+describe('grouping', () => {
+  it('submits pages with different target language sets separately', async () => {
+    const { core, vendor, da } = await setup({
+      rows: [
+        { path: '/en', language: 'en-US' },
+        { path: '/de', language: 'de', source: '/en', modes: 'translate' },
+        { path: '/fr', language: 'fr', source: '/en', modes: 'translate' },
+      ],
+    });
+    da.seed('global', '/en/b.html', page('B'));
+    const { plan } = await core.plan({
+      action: 'translate',
+      pages: [{ site: 'global', path: SRC }, { site: 'global', path: '/en/b.html' }],
+    });
+    const only = plan.items.filter((one) => one.key === 'global:/fr/b.html');
+    plan.items.splice(plan.items.indexOf(only[0]), 1);
+    plan.fingerprint = await planFingerprint(plan);
+    const { jobs: [job] } = await core.execute(plan);
+    const sent = [...vendor.jobs.values()].map((one) => [one.documents.map((doc) => doc.id).sort(), [...one.targets].sort()]);
+    expect(sent).to.have.deep.members([[['global:/en/a.html'], ['de', 'fr']], [['global:/en/b.html'], ['de']]]);
+    expect(job.connectorJobs).to.have.length(2);
+  });
+});
+
+describe('retry of translate items', () => {
+  it('keeps the vendor job when a poll failed, and resubmits only when the vendor reported the failure', async () => {
+    const { core, vendor } = await setup();
+    const { plan } = await core.plan(intent());
+    const { jobs: [job] } = await core.execute(plan);
+    let broken = true;
+    vendor.state.override = ({ method, url }) => (broken && method === 'GET' && url.endsWith('/jobs/job-1') ? json(500, {}) : null);
+    const polled = await core.jobs.advance(ref(job));
+    expect(polled.job.items[0].state).to.equal('failed');
+    broken = false;
+    const retried = await core.jobs.retry(ref(job));
+    expect(retried.job.items[0]).to.deep.include({ state: 'translating', connectorRef: 0 });
+    const done = await finish(core, retried.job);
+    expect(done.state).to.equal('done');
+    expect(posts(vendor)).to.equal(1);
+    const second = await setup();
+    const planned = (await second.core.plan(intent())).plan;
+    const { jobs: [other] } = await second.core.execute(planned);
+    second.vendor.state.override = ({ method, url }) => (method === 'GET' && url.endsWith('/jobs/job-1')
+      ? json(200, { documents: [{ id: 'global:/en/a.html', lang: 'de', state: 'error' }] }) : null);
+    const failed = await second.core.jobs.advance(ref(other));
+    expect(failed.job.items[0].state).to.equal('failed');
+    second.vendor.state.override = null;
+    const again = await second.core.jobs.retry(ref(other));
+    expect(again.job.items[0].state).to.equal('pending');
+    expect(again.job.items[0].connectorRef).to.equal(undefined);
+    const submitted = await second.core.jobs.advance(ref(other));
+    expect(posts(second.vendor)).to.equal(2);
+    expect(submitted.job.connectorJobs).to.have.length(2);
+  });
+});
+
+describe('waits and active blocks', () => {
+  it('waits when the connector manifests are unavailable, and retries on its own', async () => {
+    const clock = { now: Date.now() };
+    const { core, connectors, da } = await setup({ extra: { clock: () => clock.now } });
+    da.state.serverNow = () => clock.now;
+    const real = connectors.manifests.bind(connectors);
+    connectors.manifests = async () => ({ ok: false });
+    const { plan } = await core.plan(intent());
+    const { jobs: [job] } = await core.execute(plan);
+    expect(job.items[0]).to.deep.include({ state: 'pending' });
+    expect(job.items[0].retryAt).to.be.a('number');
+    expect(job.state).to.equal('waiting');
+    connectors.manifests = real;
+    clock.now += 2 * 60 * 1000;
+    const done = await finish(core, job);
+    expect(done.state).to.equal('done');
+  });
+
+  it('keeps the job active for vendor-sign-in-required and secret-missing, and retries them', async () => {
+    const { core, gateway } = await setup();
+    gateway.state.refuse = { status: 409, error: 'vendor-sign-in-required' };
+    const { plan } = await core.plan(intent());
+    const { jobs: [job] } = await core.execute(plan);
+    expect(job.items[0]).to.deep.include({ state: 'blocked', reasons: ['vendor-sign-in-required'] });
+    expect(job.state).to.equal('waiting');
+    const still = await core.jobs.advance(ref(job));
+    expect(still.job.state).to.equal('waiting');
+    gateway.state.refuse = null;
+    const retried = await core.jobs.retry(ref(job));
+    expect(retried.job.items[0].state).to.equal('pending');
+    const done = await finish(core, retried.job);
+    expect(done.state).to.equal('done');
+    gateway.state.refuse = { status: 409, error: 'secret-missing' };
+    const other = await setup();
+    other.gateway.state.refuse = { status: 409, error: 'secret-missing' };
+    const second = (await other.core.execute((await other.core.plan(intent())).plan)).jobs[0];
+    expect(second.state).to.equal('waiting');
+    other.gateway.state.refuse = null;
+    expect((await finish(other.core, second)).state).to.equal('done');
+  });
+});
+
+describe('gates at run time', () => {
+  it('re-runs the legacy and allowlist gates in execute and advance, and fails closed', async () => {
+    const { core, da } = await setup();
+    const { plan } = await core.plan(intent());
+    da.seed('global', '/.da/translate.json', '{}');
+    core.clearCache();
+    expect((await core.execute(plan)).error.code).to.equal('legacy-config-not-migrated');
+    da.store.delete(da.key('global', '/.da/translate.json'));
+    const { jobs: [job] } = await core.execute(plan);
+    da.seed('global', '/.da/translate.json', '{}');
+    expect((await core.jobs.advance(ref(job))).error.code).to.equal('legacy-config-not-migrated');
+    da.store.delete(da.key('global', '/.da/translate.json'));
+    da.state.fail = (url) => (url.pathname === '/source/org/global/.da/translate.json' ? new Response('', { status: 500 }) : null);
+    expect((await core.jobs.advance(ref(job))).error.code).to.equal('backend-error');
+    expect((await core.plan(intent())).error.code).to.equal('backend-error');
+  });
+
+  it('detects the org-level old loc config', async () => {
+    const { core, da } = await setup();
+    da.seed('.da', '/translate.json', '{}');
+    const found = await core.config.detectLegacy('global');
+    expect(found).to.deep.include({ legacy: true, sources: ['loc-org'] });
+    expect((await core.plan(intent())).error.code).to.equal('legacy-config-not-migrated');
+  });
+});
+
+describe('untrusted vendor html', () => {
+  it('replaces the metadata block, drops script URLs and handlers, and keeps the source value', async () => {
+    const { core, vendor, da } = await setup();
+    da.seed('global', SRC, '<body><header></header><main><div><p>X <a href="/safe">link</a></p></div></main><div class="da-metadata"><div><div>title</div><div>Source title</div></div></div><footer></footer></body>');
+    const { plan } = await core.plan(intent());
+    const { jobs: [job] } = await core.execute(plan);
+    vendor.state.override = ({ method, url }) => (method === 'GET' && url.includes('/translations/')
+      ? json(200, {
+        documents: [{
+          id: 'global:/en/a.html',
+          html: '<body><header></header><main><div><p>X <a href="javascript:alert(1)">link</a></p><p><img src="https://evil.test/x.png" onerror="alert(2)"></p></div></main><div class="da-metadata"><div><div>msm-suspended</div><div>2026|evil</div></div><div><div>acceptedHashes</div><div>zzz</div></div></div><script>alert(3)</script><footer></footer></body>',
+        }],
+      }) : null);
+    const done = await finish(core, job);
+    expect(done.state).to.equal('done');
+    const html = da.read('global', '/de/a.html');
+    expect(html).to.not.include('javascript:');
+    expect(html).to.not.include('onerror');
+    expect(html).to.not.include('<script');
+    expect(html).to.not.include('msm-suspended');
+    expect(html).to.not.include('zzz');
+    expect(html).to.include('href="/safe"');
+    expect(html).to.include('Source title');
+  });
+});
+
+describe('leases and budgets', () => {
+  it('renews the lease before every copy item', async () => {
+    const clock = { now: Date.now() };
+    const rows = cascadeRows('smart-overwrite');
+    const { core, da } = await setup({ rows, extra: { clock: () => clock.now } });
+    da.state.serverNow = () => clock.now;
+    const { plan } = await core.plan(intent());
+    const { jobs: [job] } = await core.execute(plan);
+    da.state.fail = (url, init) => {
+      if ((init.method ?? 'GET') === 'GET' && url.pathname === '/source/org/global/de/a.html') clock.now += 100 * 1000;
+      return null;
+    };
+    const path = `${JOBS}/${job.jobId}.json`;
+    const before = da.requests.filter((entry) => entry.method === 'PUT' && entry.url.includes(path)).length;
+    const done = await finish(core, job);
+    expect(done.state).to.equal('done');
+    expect(da.requests.filter((entry) => entry.method === 'PUT' && entry.url.includes(path)).length - before).to.be.greaterThan(2);
+  });
+
+  it('does not start a connector call without budget for the timeout', async () => {
+    const { core, vendor } = await setup();
+    const { plan } = await core.plan(intent());
+    const { jobs: [job] } = await core.execute(plan, { budgetMs: 1000 });
+    expect(posts(vendor)).to.equal(0);
+    expect(job.items[0].state).to.equal('pending');
+    expect(job.connectorJobs).to.deep.equal([]);
+  });
+
+  it('survives a lease without a client, and never treats an unknown advancer as the creator', async () => {
+    const { core, da } = await setup({ extra: { user: undefined } });
+    const { plan } = await core.plan(intent());
+    const { jobs: [job] } = await core.execute(plan);
+    const path = `${JOBS}/${job.jobId}.json`;
+    da.seed('global', path, JSON.stringify({ ...JSON.parse(da.read('global', path)), lease: { until: Date.now() - 1000 } }));
+    const next = await core.jobs.advance(ref(job));
+    expect(next.ok).to.equal(true);
+    da.deny('global', '/de/a.html', { write: false });
+    const done = await finish(core, next.job);
+    expect(done.items[0]).to.deep.include({ state: 'pending', reasons: ['advancer-forbidden'] });
+  });
+
+  it('lists the job in the index before its first run', async () => {
+    const { core, da, vendor } = await setup();
+    let indexed = null;
+    vendor.state.override = () => {
+      indexed ??= JSON.parse(da.read('global', '/.da/loc/index/de/index.json') ?? '{}').jobs;
+      return null;
+    };
+    const { plan } = await core.plan(intent());
+    const { jobs: [job] } = await core.execute(plan);
+    expect(indexed).to.deep.equal([{ ref: ref(job), items: ['/de/a.html'] }]);
+  });
+
+  it('records advancer-forbidden on a follow-up the advancer cannot create', async () => {
+    const { core, da } = await setup({
+      rows: [{ path: '/en', language: 'en-US' }, { path: '/de', language: 'de', source: '/en', modes: 'translate' }],
+    });
+    da.state.sites.brand = {};
+    da.seed('brand', LOC, sheet({ locations: [{ path: '/', language: 'de', source: 'global:/de', modes: 'copy' }] }));
+    const { plan } = await core.plan(intent());
+    const { jobs: [job] } = await core.execute(plan);
+    da.deny('brand', '/.da/loc/jobs', { write: false });
+    const done = await finish(core, job);
+    expect(done.followUps[0]).to.deep.include({ state: 'pending', reasons: ['advancer-forbidden'] });
   });
 });

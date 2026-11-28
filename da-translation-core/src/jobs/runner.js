@@ -87,7 +87,8 @@ export default function createRunner(base) {
     ctx.job.items.forEach((item) => {
       if (item.state !== 'blocked' || !item.reasons.some((reason) => ACTIVE_BLOCKS.includes(reason))) return;
       if (item.reasons.includes('job-in-flight')) return;
-      const entry = item.connectorRef === undefined ? null : ctx.job.connectorJobs[item.connectorRef];
+      const entry = item.connectorRef === undefined
+        ? null : ctx.job.connectorJobs[item.connectorRef];
       h.setItem(ctx, item, entry?.submit === 'submitted' ? 'translating' : 'pending');
     });
   }
@@ -210,7 +211,9 @@ export default function createRunner(base) {
     const { lease } = job;
     if (lease && lease.by?.client !== h.client) {
       const left = lease.until - loaded.now;
-      if (left > 0 && left <= LEASE_MS + LEASE_MARGIN_MS) return ok({ job, etag: loaded.etag, leased: true });
+      if (left > 0 && left <= LEASE_MS + LEASE_MARGIN_MS) {
+        return ok({ job, etag: loaded.etag, leased: true });
+      }
     }
     config.clear();
     const { model } = await config.modelFor(job.site);
@@ -230,7 +233,8 @@ export default function createRunner(base) {
       optionsFor: () => ({}),
     };
     const translation = await config.effectiveTranslation(job.site);
-    ctx.optionsFor = (connector) => Object.fromEntries((translation.ok ? translation.tables.options : [])
+    const rows = translation.ok ? translation.tables.options : [];
+    ctx.optionsFor = (connector) => Object.fromEntries(rows
       .filter((row) => row.connector === connector).map((row) => [row.key, row.value]));
     job.lease = { by: { client: h.client, user: user ?? null }, until: now(ctx) + LEASE_MS };
     job.state = 'running';

@@ -84,7 +84,8 @@ export default function createFollowUps(deps, h) {
       const probe = {
         locationId: first, source: ctx.job.snapshot.find((one) => one.locationId === first)?.source,
       };
-      const changed = JSON.stringify(entry.configETags) !== JSON.stringify(await currentETags(deps, probe));
+      const current = await currentETags(deps, probe);
+      const changed = JSON.stringify(entry.configETags) !== JSON.stringify(current);
       let confirmed = entry.items.filter((one) => one.destructive && one.targetEtag)
         .map((one) => ({ key: `${entry.site}:${one.path}`, targetEtag: one.targetEtag }));
       if (changed) {
@@ -109,7 +110,8 @@ export default function createFollowUps(deps, h) {
         archivedAt: null,
         intent: ctx.job.intent,
         confirmed,
-        snapshot: ctx.job.snapshot.filter((row) => carried.some((one) => one.locationId === row.locationId)),
+        snapshot: ctx.job.snapshot
+          .filter((row) => carried.some((one) => one.locationId === row.locationId)),
         items: carried,
         connectorJobs: [],
         followUps: adopted.map((other) => ({ ...other })),

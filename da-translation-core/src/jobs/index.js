@@ -99,8 +99,11 @@ export default function createJobs(base) {
       const noun = destructive.length === 1 ? 'page' : 'pages';
       return fail('needs-confirmation', `${destructive.length} ${noun} with local edits will be overwritten.`);
     }
-    const moved = (await Promise.all(plan.snapshot.map(async (row) => (
-      JSON.stringify(await currentETags(deps, row)) !== JSON.stringify(row.configETags))))).some(Boolean);
+    const drift = await Promise.all(plan.snapshot.map(async (row) => {
+      const current = await currentETags(deps, row);
+      return JSON.stringify(current) !== JSON.stringify(row.configETags);
+    }));
+    const moved = drift.some(Boolean);
     if (moved) return fail('stale-plan', 'The config changed since the plan was made.');
     const { starts, follow, top, items } = partition(plan);
     const groupId = globalThis.crypto.randomUUID();
@@ -125,7 +128,8 @@ export default function createJobs(base) {
           ? members.filter((item) => item.destructive && item.target.etag)
             .map((item) => ({ key: item.key, targetEtag: item.target.etag }))
           : [],
-        snapshot: plan.snapshot.filter((row) => members.some((item) => item.locationId === row.locationId)),
+        snapshot: plan.snapshot
+          .filter((row) => members.some((item) => item.locationId === row.locationId)),
         items: members.map(toJobItem),
         connectorJobs: [],
         followUps: [],
@@ -205,7 +209,9 @@ export default function createJobs(base) {
     createdAt: job.createdAt,
     createdBy: job.createdBy,
     archivedAt: job.archivedAt,
-    counts: job.items.reduce((acc, item) => ({ ...acc, [item.state]: (acc[item.state] ?? 0) + 1 }), {}),
+    counts: job.items.reduce((acc, item) => (
+      { ...acc, [item.state]: (acc[item.state] ?? 0) + 1 }
+    ), {}),
   });
 
   async function list(site, { active, archived } = {}) {
@@ -239,12 +245,14 @@ export default function createJobs(base) {
     if (base.connectors) {
       const { model } = await base.config.modelFor(ref.site);
       const translation = await base.config.effectiveTranslation(ref.site);
-      const optionsFor = (connector) => Object.fromEntries((translation.ok ? translation.tables.options : [])
+      const rows = translation.ok ? translation.tables.options : [];
+      const optionsFor = (connector) => Object.fromEntries(rows
         .filter((row) => row.connector === connector).map((row) => [row.key, row.value]));
       await Promise.all(first.job.connectorJobs.map(async (entry, index) => {
         const members = first.job.items.filter((item) => item.connectorRef === index && item.state === 'translating');
         if (entry.submit !== 'submitted' || !members.length) return;
-        const locations = [...new Set(members.map((item) => model.locations.get(item.locationId)?.path).filter(Boolean))];
+        const locations = [...new Set(members
+          .map((item) => model.locations.get(item.locationId)?.path).filter(Boolean))];
         if (!locations.length) return;
         await base.connectors.call({
           connector: entry.connector,
@@ -289,7 +297,8 @@ export default function createJobs(base) {
           item.expect = now.exists ? 'update' : 'create';
           item.target = { etag: now.exists ? now.etag : null, exists: Boolean(now.exists) };
         }
-        const lang = job.snapshot.find((row) => row.locationId === item.locationId)?.language ?? null;
+        const row = job.snapshot.find((one) => one.locationId === item.locationId);
+        const lang = row?.language ?? null;
         const vendorFailed = lang && entry?.status[lang]?.status === 'failed';
         const resubmit = !entry || entry.submit !== 'submitted' || vendorFailed
           || item.reasons.includes('not-found');
@@ -368,7 +377,8 @@ export default function createJobs(base) {
             || item.reasons.includes('needs-confirmation') || item.reasons.includes('submission-uncertain')) {
             bump('failedOrBlocked', target.id);
           }
-          const vendor = item.connectorRef === undefined ? null : loaded.job.connectorJobs[item.connectorRef];
+          const vendor = item.connectorRef === undefined
+            ? null : loaded.job.connectorJobs[item.connectorRef];
           const lang = target.language;
           if (item.state === 'translating' && vendor?.status[lang]?.status === 'awaiting-authorization') {
             bump('waitingOnVendor', target.id);

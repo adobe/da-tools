@@ -12,8 +12,8 @@
 import { applyDnt, restoreDnt } from '../dnt.js';
 import { routingFor } from '../translation-config.js';
 import {
-  CALL_TIMEOUT_MS, RETRIES, OPEN, WAIT_CODES, AMBIGUOUS_CODES, AMBIGUOUS_GATEWAY, DEFAULT_RETRY_SECONDS,
-  now, fullPath,
+  CALL_TIMEOUT_MS, RETRIES, OPEN, WAIT_CODES, AMBIGUOUS_CODES, AMBIGUOUS_GATEWAY,
+  DEFAULT_RETRY_SECONDS, now, fullPath,
 } from './helpers.js';
 import { relationship } from './apply.js';
 import { LEASE_MARGIN_MS } from './store.js';
@@ -242,7 +242,8 @@ export default function createVendor(deps, h) {
     const unsent = prepared.slice(stopAt);
     if (unsent.length) {
       ctx.job.connectorJobs.splice(unsent[0].index);
-      holdBack(ctx, unsent.flatMap((one) => one.list.map((member) => member.item)), hold?.retryAfter);
+      const held = unsent.flatMap((one) => one.list.map((member) => member.item));
+      holdBack(ctx, held, hold?.retryAfter);
     }
     await h.save(ctx);
     return true;
@@ -342,7 +343,8 @@ export default function createVendor(deps, h) {
       }
       entry.state = got.result.state ?? entry.state;
       await Promise.all(ready.map(async ({ item, id }) => {
-        const row = (got.result.items ?? []).find((one) => one.id === id && one.lang === lang && one.html);
+        const row = (got.result.items ?? [])
+          .find((one) => one.id === id && one.lang === lang && one.html);
         if (!row) return;
         h.setItem(ctx, item, 'running');
         await apply(ctx, item, {

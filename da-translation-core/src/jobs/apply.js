@@ -53,23 +53,24 @@ export default function createApply(deps, h) {
       parentPending: translated,
       conflictBehavior: item.conflictBehavior,
     });
-    if (EXPECT_STATE[verdict.expect]) return { state: EXPECT_STATE[verdict.expect], reasons: verdict.reasons };
+    const mapped = EXPECT_STATE[verdict.expect];
+    if (mapped) return { state: mapped, reasons: verdict.reasons };
     if (EXPECT_ORDER.indexOf(verdict.expect) > EXPECT_ORDER.indexOf(item.expect)) {
       return { state: 'stale-plan', reasons: ['stale-plan'] };
     }
     return { verdict };
   }
 
-  async function applyItem(ctx, item, { html = null, revision = null } = {}) {
+  async function applyItem(ctx, item, options = {}, attempt = 0) {
+    const { html = null, revision = null } = options;
     const rel = relationship(ctx, item);
     if (rel.reason) {
-      h.setItem(ctx, item, 'blocked', [rel.reason]);
-      return;
+      return h.setItem(ctx, item, 'blocked', [rel.reason]);
     }
     const { location, sourceRef } = rel;
     const backend = await api.backend(item.site);
     const translated = html !== null;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+    {
       const target = await h.read(item.site, item.path);
       if ([401, 403].includes(target.status)) return h.denied(ctx, item);
       if (!target.ok && target.status !== 404) return h.setItem(ctx, item, 'failed', ['backend-error']);
@@ -107,7 +108,9 @@ export default function createApply(deps, h) {
       if (applied.error) return h.setItem(ctx, item, 'failed', [applied.error.code ?? 'invalid-content']);
       const counts = applied.report.counts ?? {};
       item.report = {
-        applied: counts.applied ?? 0, keptLocal: counts.keptLocal ?? 0, needsReview: counts.needsReview ?? 0,
+        applied: counts.applied ?? 0,
+        keptLocal: counts.keptLocal ?? 0,
+        needsReview: counts.needsReview ?? 0,
       };
       let finalHtml = applied.html;
       if (revision) {
@@ -126,7 +129,7 @@ export default function createApply(deps, h) {
         ...(target.exists ? { ifMatch: target.etag } : { ifNoneMatch: '*' }),
       }));
       if (put.status === 412) {
-        if (attempt === 0) continue;
+        if (attempt === 0) return applyItem(ctx, item, options, 1);
         return h.setItem(ctx, item, 'stale-plan', ['stale-plan']);
       }
       if ([401, 403].includes(put.status)) return h.denied(ctx, item);
@@ -138,12 +141,14 @@ export default function createApply(deps, h) {
         location,
         path: item.path,
         lastCopy: {
-          at: clock(), by: user ?? null, jobRef: { site: ctx.job.site, jobId: ctx.job.jobId }, counts: item.report,
+          at: clock(),
+          by: user ?? null,
+          jobRef: { site: ctx.job.site, jobId: ctx.job.jobId },
+          counts: item.report,
         },
       });
       return undefined;
     }
-    return undefined;
   }
 
   async function runCopies(ctx) {

@@ -53,7 +53,7 @@ const core = createCore({
 | `origins` | no | `{ daAdmin, hlxAdmin, aemApi }` overrides. |
 | `hlx6` | no | `async site => boolean`, replaces the Helix 5/6 ping. |
 | `jobs` | no | `{ find({ site, path }) }`: the in-flight job for a page. Until the job engine exists, this is how a page shows `translating`. |
-| `allowlist` | no | Org names. When set, `plan` and `execute` refuse other orgs with `org-not-allowed`. |
+| `allowlist` | yes | An array of org names, or `'*'`. Without it, `createCore` throws. `plan`, `execute`, and `jobs.advance` refuse other orgs with `org-not-allowed`. |
 | `user` | no | A user id or name. Stored as `createdBy` and in leases. Without it, every advancing client counts as the creator. |
 | `sleep` | no | `ms => Promise`. Used for the 3x backoff on backend and connector errors. |
 | `clock`, `log` | no | For tests and observability. |
@@ -102,7 +102,11 @@ The flow: `plan`, show it, `execute(plan)`, then `jobs.advance(ref)` on each job
 Choices to know:
 - A translate job needs two kinds of advance. The first call submits to the vendor. Later calls poll the vendor, fetch finished languages, and apply them.
 - The page writes are conditional (`If-Match` or `If-None-Match: *`). A `412` re-plans the item once, then it is `stale-plan`.
-- A destructive item (an `overwrite` over local edits) waits with `needs-confirmation` at apply time. `execute` confirms only items it can apply right away. Translated results arrive in a later advance, so they need `confirmDestructive`.
+- A destructive item (an `overwrite` over local edits) runs only if it was confirmed for the live target ETag. `execute(plan, { confirm: true })` stores `{ key, targetEtag }` for each destructive item in the job record (`job.confirmed`). That confirmation holds at apply time while the live target ETag still matches. Otherwise the item waits with `needs-confirmation`, and `jobs.advance` accepts `confirmDestructive`. `execute` derives the need to confirm from the items, not from `plan.confirm`.
+- Every apply re-checks the item against the live page: a suspended target is skipped, and a target that got worse than planned (for example a `create` item whose page now exists) is `stale-plan`.
+- A rate-limited, unauthenticated, or unavailable connector holds the items back (`retryAt` on the item) and stops further submits in that advance. A vendor error, 5xx, or timeout on submit is ambiguous: the entry stays `pending` and is reconciled, never resubmitted blindly. Pages are submitted together only when they need the same target languages.
+- `vendor-sign-in-required`, `secret-missing`, `secret-key-retired`, and `job-in-flight` block items but keep the job active (`waiting`). Each advance re-checks them, and `jobs.retry` accepts them.
+- Extensions to the data-model records: `item.retryAt`, `job.confirmed`, `connectorJobs[].ids`, and `followUps[].reasons`.
 - Cascaded children of a translate item are planned as `copy` or `translate` items by their own relationship. Cascades into another site become follow-up jobs, created by whoever advances the parent job.
 - The lease lasts 2 minutes. Before every connector call, the client renews it when less than the call timeout plus 30 s is left.
 - Do-not-translate: `dnt-content-rules`, placeholder tokens (`{{key}}`), `code`, and the metadata block are marked `translate="no"` before submit and restored from the returned HTML. `dnt-sheet-rules`, `custom-doc-rules`, icons, alt text, and link rewriting are not applied yet.

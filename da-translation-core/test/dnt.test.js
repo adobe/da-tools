@@ -10,7 +10,9 @@
  * governing permissions and limitations under the License.
  */
 import { expect, merge, page } from './helpers.js';
-import { applyDnt, restoreDnt } from '../src/dnt.js';
+import {
+  applyDnt, restoreDnt, sanitizeTranslated, safeUrl,
+} from '../src/dnt.js';
 
 describe('do-not-translate', () => {
   it('wraps content rules and placeholder tokens in translate="no" spans', () => {
@@ -45,5 +47,36 @@ describe('do-not-translate', () => {
   it('escapes regular expression characters in rules', () => {
     const html = applyDnt({ merge, html: page('Buy C++ (now)'), rules: ['C++ (now)'] });
     expect(html).to.include('>C++ (now)</span>');
+  });
+
+  it('keeps translate="no" the author set, and removes only what it added', () => {
+    const source = '<body><main><div><p translate="no">Keep</p><p>Run <code>x</code></p></div></main></body>';
+    const restored = restoreDnt({ merge, html: applyDnt({ merge, html: source }) });
+    expect(restored).to.match(/<p[^>]*translate="no"[^>]*>Keep<\/p>/);
+    expect(restored).to.match(/<code>x<\/code>/);
+    expect(restored).to.not.include('data-dnt-added');
+  });
+
+  it('accepts only relative, http, https, mailto and tel URLs', () => {
+    ['/a', 'a/b', 'https://x.test', 'http://x.test', 'mailto:a@b.c', 'tel:123', '#top'].forEach((url) => {
+      expect(safeUrl(url), url).to.equal(true);
+    });
+    ['javascript:alert(1)', ' JaVa\tScript:alert(1)', 'data:text/html,x', 'vbscript:x'].forEach((url) => {
+      expect(safeUrl(url), url).to.equal(false);
+    });
+  });
+
+  it('sanitizes returned HTML against the source page', () => {
+    const source = '<body><main><div><p><a href="/safe">a</a></p></div></main><div class="da-metadata"><div><div>title</div><div>T</div></div></div></body>';
+    const returned = '<body><main><div><p><a href="javascript:x" onclick="y()">a</a></p><iframe src="https://x.test"></iframe></div></main><div class="da-metadata"><div><div>acceptedHashes</div><div>z</div></div></div></body>';
+    const clean = sanitizeTranslated({ merge, html: returned, sourceHtml: source });
+    expect(clean).to.include('href="/safe"');
+    expect(clean).to.not.include('javascript:');
+    expect(clean).to.not.include('onclick');
+    expect(clean).to.not.include('iframe');
+    expect(clean).to.not.include('acceptedHashes');
+    expect(clean).to.include('<div>T</div>');
+    const without = sanitizeTranslated({ merge, html: returned });
+    expect(without).to.not.include('da-metadata');
   });
 });

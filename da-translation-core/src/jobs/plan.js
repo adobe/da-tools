@@ -86,7 +86,8 @@ export async function currentETags(deps, row) {
   return {
     target: await read(targetSite, LOCATIONS_FILE),
     source: row.source ? await read(siteOf(row.source), LOCATIONS_FILE) : null,
-    translation: translation.ok ? (translation.etags.shared ?? translation.etags.own ?? null) : null,
+    translation: translation.ok
+      ? (translation.etags.shared ?? translation.etags.own ?? null) : null,
   };
 }
 
@@ -96,7 +97,9 @@ export default function createPlanner(deps) {
   } = deps;
 
   async function expand(pages) {
-    if (Array.isArray(pages)) return pages.map(({ site, path }) => ({ site: site.toLowerCase(), path }));
+    if (Array.isArray(pages)) {
+      return pages.map(({ site, path }) => ({ site: site.toLowerCase(), path }));
+    }
     const site = pages.site.toLowerCase();
     const backend = await api.backend(site);
     const found = [];
@@ -189,7 +192,9 @@ export default function createPlanner(deps) {
         reasons: [],
         destructive: false,
       };
-      const stop = (expect, ...reasons) => ({ item: { ...item, expect, reasons }, suspended: false });
+      const stop = (expect, ...reasons) => (
+        { item: { ...item, expect, reasons }, suspended: false }
+      );
       if (blockedBy) return stop('blocked', blockedBy);
       const blocked = await gate(site);
       if (blocked) throw blocked;
@@ -216,7 +221,9 @@ export default function createPlanner(deps) {
       const {
         status: st, source, target: found, redacted,
       } = inspected;
-      item.target = { exists: found.exists, etag: found.etag ?? null, relationState: st.relationState };
+      item.target = {
+        exists: found.exists, etag: found.etag ?? null, relationState: st.relationState,
+      };
       item.source.etag = source?.etag ?? null;
       const verdict = evaluateItem({
         st, found, source, redacted, parentPending, conflictBehavior: item.conflictBehavior,
@@ -227,7 +234,10 @@ export default function createPlanner(deps) {
       }
       return {
         item: {
-          ...item, expect: verdict.expect, reasons: verdict.reasons, destructive: verdict.destructive,
+          ...item,
+          expect: verdict.expect,
+          reasons: verdict.reasons,
+          destructive: verdict.destructive,
         },
         suspended: verdict.suspended,
       };
@@ -253,7 +263,12 @@ export default function createPlanner(deps) {
         const child = { site: target.site, path };
         if (['blocked', 'forbidden'].includes(item.expect)) {
           await visit({
-            sourceRef: child, sourceLocation: target, depth: depth + 1, parentKey: key, parentPending: false, blockedBy: key,
+            sourceRef: child,
+            sourceLocation: target,
+            depth: depth + 1,
+            parentKey: key,
+            parentPending: false,
+            blockedBy: key,
           });
         } else if (item.expect !== 'skipped' || item.target.exists) {
           await visit({
@@ -275,7 +290,12 @@ export default function createPlanner(deps) {
         const location = findLocation(model, page.site, page.path);
         if (!location) return;
         await visit({
-          sourceRef: page, sourceLocation: location, depth: 0, parentKey: null, parentPending: false, blockedBy: null,
+          sourceRef: page,
+          sourceLocation: location,
+          depth: 0,
+          parentKey: null,
+          parentPending: false,
+          blockedBy: null,
         });
       }, Promise.resolve());
     } catch (error) {

@@ -20,9 +20,9 @@ import { fingerprint } from '../src/hashing.js';
 
 const intent = (extra = {}) => ({ action: 'translate', pages: [{ site: 'global', path: SRC }], ...extra });
 
-describe('translate: plan, execute, advance', () => {
+[false, true].forEach((hlx6) => describe(`translate: plan, execute, advance on Helix ${hlx6 ? 6 : 5}`, () => {
   it('plans one translate item with ETags, a snapshot and a fingerprint', async () => {
-    const { core } = await setup();
+    const { core } = await setup({ hlx6 });
     const result = await core.plan(intent());
     expect(result.ok).to.equal(true);
     const { plan } = result;
@@ -41,7 +41,7 @@ describe('translate: plan, execute, advance', () => {
   });
 
   it('runs a translation from plan to a translated page', async () => {
-    const { core, da, vendor, gateway } = await setup();
+    const { core, da, vendor, gateway } = await setup({ hlx6 });
     const { plan } = await core.plan(intent({ title: 'Launch' }));
     const started = await core.execute(plan);
     expect(started.ok, JSON.stringify(started)).to.equal(true);
@@ -97,7 +97,7 @@ describe('translate: plan, execute, advance', () => {
   });
 
   it('refuses to plan again as up to date after the translation, and plans an update after a source change', async () => {
-    const { core, da } = await setup();
+    const { core, da } = await setup({ hlx6 });
     const { plan } = await core.plan(intent());
     const { jobs: [first] } = await core.execute(plan);
     await core.jobs.advance({ site: 'global', jobId: first.jobId });
@@ -106,4 +106,4 @@ describe('translate: plan, execute, advance', () => {
     da.seed('global', SRC, page(['Welcome to Acme', 'Changed paragraph']));
     expect((await core.plan(intent())).plan.items[0].expect).to.equal('update');
   });
-});
+}));
