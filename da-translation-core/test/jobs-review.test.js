@@ -391,20 +391,32 @@ describe('untrusted vendor html', () => {
 describe('leases and budgets', () => {
   it('renews the lease before every copy item', async () => {
     const clock = { now: Date.now() };
-    const rows = cascadeRows('smart-overwrite');
-    const { core, da } = await setup({ rows, extra: { clock: () => clock.now } });
+    const names = Array.from({ length: 12 }, (_, at) => `p${at}`);
+    const { core, da } = await setup({
+      rows: cascadeRows('smart-overwrite'), extra: { clock: () => clock.now },
+    });
     da.state.serverNow = () => clock.now;
-    const { plan } = await core.plan(intent());
+    names.forEach((name) => da.seed('global', `/en/${name}.html`, page(name)));
+    const { plan } = await core.plan({
+      action: 'translate',
+      pages: names.map((name) => ({ site: 'global', path: `/en/${name}.html` })),
+    });
     const { jobs: [job] } = await core.execute(plan);
-    da.state.fail = (url, init) => {
-      if ((init.method ?? 'GET') === 'GET' && url.pathname === '/source/org/global/de/a.html') clock.now += 100 * 1000;
-      return null;
-    };
     const path = `${JOBS}/${job.jobId}.json`;
-    const before = da.requests.filter((entry) => entry.method === 'PUT' && entry.url.includes(path)).length;
+    const real = da.fetch;
+    const left = [];
+    da.fetch = async (input, init = {}) => {
+      const url = String(input.url ?? input);
+      if (!(init.method === 'PUT' && url.includes('/global/de-at/p'))) return real(input, init);
+      await new Promise((resolve) => { setTimeout(resolve, 20); });
+      left.push(JSON.parse(da.read('global', path)).lease.until - clock.now);
+      clock.now += 15 * 1000;
+      return real(input, init);
+    };
     const done = await finish(core, job);
     expect(done.state).to.equal('done');
-    expect(da.requests.filter((entry) => entry.method === 'PUT' && entry.url.includes(path)).length - before).to.be.greaterThan(2);
+    expect(left).to.have.length(12);
+    expect(Math.min(...left)).to.be.greaterThan(0);
   });
 
   it('does not start a connector call without budget for the timeout', async () => {
