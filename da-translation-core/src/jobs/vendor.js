@@ -323,6 +323,7 @@ export default function createVendor(deps, h) {
       if (row.status === 'ready') byLang.set(lang, [...(byLang.get(lang) ?? []), { item, id }]);
       else if (row.status === 'failed') {
         h.setItem(ctx, item, 'failed', [row.error?.code ?? 'vendor-error']);
+        item.vendorFailed = true;
         progress = true;
       } else if (row.status === 'cancelled') {
         h.setItem(ctx, item, 'cancelled', ['cancelled']);

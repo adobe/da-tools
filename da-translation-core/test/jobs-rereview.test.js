@@ -107,3 +107,34 @@ describe('job-in-flight child of a pending parent', () => {
     expect(da.read('global', AT)).to.include('WELCOME');
   });
 });
+
+const json = (status, body, headers = {}) => ({
+  status, headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
+});
+const posts = (vendor) => vendor.state.calls.filter((call) => call === 'POST /jobs').length;
+
+describe('retry of one failed document', () => {
+  it('resubmits a document the vendor failed while another of the same language is in progress', async () => {
+    const { core, vendor, da } = await setup();
+    da.seed('global', '/en/b.html', page('Bee'));
+    const { plan } = await core.plan({
+      action: 'translate',
+      pages: [{ site: 'global', path: SRC }, { site: 'global', path: '/en/b.html' }],
+    });
+    const { jobs: [job] } = await core.execute(plan);
+    vendor.state.override = ({ method, url }) => (method === 'GET' && url.endsWith('/jobs/job-1') ? json(200, {
+      documents: [
+        { id: 'global:/en/a.html', lang: 'de', state: 'error' },
+        { id: 'global:/en/b.html', lang: 'de', state: 'translating' },
+      ],
+    }) : null);
+    const polled = await core.jobs.advance(ref(job));
+    expect(item(polled.job, 'global:/de/a.html').state).to.equal('failed');
+    const retried = await core.jobs.retry(ref(job), { items: ['global:/de/a.html'] });
+    expect(item(retried.job, 'global:/de/a.html').state).to.equal('pending');
+    expect(item(retried.job, 'global:/de/a.html').connectorRef).to.equal(undefined);
+    expect(item(retried.job, 'global:/de/b.html')).to.deep.include({ state: 'translating', connectorRef: 0 });
+    await core.jobs.advance(ref(job));
+    expect(posts(vendor)).to.equal(2);
+  });
+});

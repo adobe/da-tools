@@ -322,11 +322,9 @@ export default function createJobs(base) {
             return;
           }
         }
-        const row = job.snapshot.find((one) => one.locationId === item.locationId);
-        const lang = row?.language ?? null;
-        const vendorFailed = lang && entry?.status[lang]?.status === 'failed';
-        const resubmit = !entry || entry.submit !== 'submitted' || vendorFailed
+        const resubmit = !entry || entry.submit !== 'submitted' || item.vendorFailed
           || item.reasons.includes('not-found');
+        delete item.vendorFailed;
         if (!resubmit) {
           item.state = 'translating';
         } else {
