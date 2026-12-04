@@ -15,7 +15,7 @@ npm install @adobe/da-merge
 Pass in a context (the DOM) and an adapter (the parser) once, when you create the engine.
 
 - **context:** `{ DOMParser, Node, document }`, the DOM the engine runs in: the browser's globals, or [linkedom](https://github.com/WebReflection/linkedom) in a worker or Node.js.
-- **adapter:** `{ canonicalize }`, or `{ aem2doc, doc2aem }` to also resolve reviews (see below).
+- **adapter:** the engine's parser. `{ canonicalize }` is enough to copy pages. Add `{ aem2doc, doc2aem }` to also resolve reviews (see below).
 - **canonicalize:** turns page HTML into the form the editor saves. Pages are compared in this form, so an unedited page never shows false local edits. It must return the content in `main > div` sections, as da-parser does. Use [`@adobe/da-parser`](../da-parser), the same version the editors run.
 
 ```javascript
@@ -41,7 +41,7 @@ const workerMerge = new MergeEngine(
 );
 ```
 
-To also resolve reviews, the adapter provides `aem2doc(html) → { state, metadata }` and `doc2aem(doc, metadata) → html`. `createParserAdapter` builds both, and `canonicalize`, from da-parser. Without `canonicalize`, the engine canonicalizes with `doc2aem(aem2doc(html))`.
+The adapter converts between page HTML and a ProseMirror document: `aem2doc(html) → { state, metadata }` and `doc2aem(doc, metadata) → html`. Resolving a review needs them to hash and serialize units the way the editor saves them. `createParserAdapter` builds both, and `canonicalize`, from da-parser. Without `canonicalize`, the engine canonicalizes with `doc2aem(aem2doc(html))`.
 
 ```javascript
 import * as Y from 'yjs';
@@ -116,6 +116,8 @@ Each conflict group has an id. Every marked unit says which side it is from.
 ## Resolve a review
 
 Resolving turns a choice into a ProseMirror transaction, and records the review hashes that the next copy reads. It needs a da-parser schema with diff markup v2 (`diff_added`, `diff_deleted`, `diff_base` with `diffGroup` attributes). It throws a `TypeError` on a schema without them.
+
+In a live editor, pass the editor's own `state` and dispatch the returned transaction. The adapter is not part of that path. The engine uses it only to hash and serialize units, and for the page-level `resolveHtml` and `resolveAllHtml`.
 
 ```javascript
 import {
