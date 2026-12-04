@@ -536,13 +536,13 @@ describe('applyCopy', () => {
     });
   });
 
-  it('requires recordBaseline for every behavior but smart-overwrite', async () => {
+  it('defaults to smart-overwrite and to no baseline', async () => {
     const source = page('<div><p>A</p></div>');
-    const errors = await Promise.all(['merge', 'overwrite', 'create-only'].map((behavior) => copy({ source, behavior })
-      .then(() => null, (e) => e)));
-    errors.forEach((error) => expect(error).to.be.instanceOf(TypeError));
-    const result = await copy({ source, behavior: 'smart-overwrite' });
+    const result = await copy({ source, behavior: undefined });
     expect(result.report.outcome).to.equal('written');
+    const merged = await copy({ source, behavior: 'overwrite' });
+    expect(merged.baseline).to.equal(null);
+    expect(merged.html).to.not.include('rolloutbase');
   });
 
   describe('equivalent sites', () => {

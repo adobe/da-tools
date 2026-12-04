@@ -57,20 +57,27 @@ const merge = new MergeEngine({ DOMParser, Node, document }, adapter);
 
 ```javascript
 const { html, baseline, report } = await merge.applyCopy({
-  source,             // source page HTML
-  target,             // target page HTML, or null when it doesn't exist
-  behavior,           // 'smart-overwrite' | 'merge' | 'overwrite' | 'create-only'
-  path,               // target path, for example /org/site/page.html
-  sourcePath,         // optional: source path, to detect a copy from a snapshot
-  site, config,       // target site, and its translation config (equivalent hostnames)
-  equivalentSites,    // optional: more site names whose links count as the target site's
-  recordBaseline,     // required except for smart-overwrite: also write a baseline for smart-overwrite
-  labels,             // { local, upstream }: review tab labels
-  baselineHtml,       // smart-overwrite: the page as of the last copy, to show what each conflict was
-  normalizeImages,    // optional connector hook (sourceDoc, targetDoc)
+  source,   // source page HTML
+  target,   // target page HTML, or null when it doesn't exist
+  path,     // target path, for example /org/site/page.html
+  site, config,
 });
 if (html) await save(path, html);
 ```
+
+`source` and `path` are required. Everything else is optional:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `target` | `null` | The target page. `null` when it doesn't exist. |
+| `behavior` | `'smart-overwrite'` | `'smart-overwrite'`, `'merge'`, `'overwrite'`, or `'create-only'` |
+| `site`, `config` | none | The target site and its translation config. They make links to equivalent hostnames hash the same. |
+| `equivalentSites` | `[]` | More site names whose links count as the target site's |
+| `recordBaseline` | `false` | Also write a baseline, for `merge`, `overwrite`, and `create-only`. Without it, the target's baseline is removed. |
+| `sourcePath` | none | The source path, to detect a copy from a snapshot |
+| `labels` | `{}` | `{ local, upstream }`: review tab labels |
+| `baselineHtml` | `null` | `smart-overwrite`: the page as of the last copy, to show what each conflict was |
+| `normalizeImages` | none | Connector hook `(sourceDoc, targetDoc)` |
 
 `html` is the full page to save, or `null` when there is nothing to save.
 

@@ -339,14 +339,12 @@ export default function createApplyCopy({
   }
 
   async function applyCopy({
-    source, target = null, behavior, path, sourcePath, site, config, equivalentSites = [],
-    recordBaseline, labels = {}, baselineHtml = null, normalizeImages, maxUnits = MAX_UNITS,
+    source, target = null, behavior = 'smart-overwrite', path, sourcePath, site, config,
+    equivalentSites = [], recordBaseline = false, labels = {}, baselineHtml = null,
+    normalizeImages, maxUnits = MAX_UNITS,
   }) {
     if (!BEHAVIORS.includes(behavior)) throw new TypeError(`Unknown behavior: ${behavior}`);
     if (typeof source !== 'string' || !path) throw new TypeError('applyCopy requires source HTML and a path');
-    if (behavior !== 'smart-overwrite' && typeof recordBaseline !== 'boolean') {
-      throw new TypeError(`applyCopy requires recordBaseline for ${behavior}`);
-    }
     const hashing = { site, config: { ...config, equivalentSites } };
     const sourceDoc = toDoc(source, 'source');
     const targetDoc = target ? toDoc(target, 'target') : null;
