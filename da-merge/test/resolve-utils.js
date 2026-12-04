@@ -11,13 +11,12 @@
  */
 import * as Y from 'yjs';
 import { EditorState } from 'prosemirror-state';
-import * as parser from './mocks/da-parser-v2/index.js';
+import * as parser from '@adobe/da-parser';
 import { dom } from './test-utils.js';
-import DaMerge, { daParserAdapter } from '../src/index.js';
+import MergeEngine, { createParserAdapter } from '../src/index.js';
 
-// Diff markup v2 needs the da-parser from adobe/da-tools#48 (test/mocks/da-parser-v2).
-const adapter = daParserAdapter({ Y, EditorState, ...parser });
-const v2Merge = new DaMerge({ ...dom, ...adapter });
+const adapter = createParserAdapter({ parser, Y, EditorState });
+const v2Merge = new MergeEngine(dom, adapter);
 
 const pageOf = (html) => v2Merge.parse(html);
 const mainOf = (html) => pageOf(html).querySelector('main');

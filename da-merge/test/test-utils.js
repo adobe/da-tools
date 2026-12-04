@@ -11,7 +11,7 @@
  */
 import * as Y from 'yjs';
 import { aem2doc, doc2aem } from '@adobe/da-parser';
-import DaMerge from '../src/index.js';
+import MergeEngine from '../src/index.js';
 
 const isNode = typeof window === 'undefined';
 
@@ -31,10 +31,10 @@ const canonicalize = (html) => {
   return doc2aem(ydoc);
 };
 
-const daMerge = new DaMerge({ ...dom, canonicalize });
-const rawMerge = new DaMerge({ ...dom, canonicalize: (html) => html });
+const mergeEngine = new MergeEngine(dom, { canonicalize });
+const rawMerge = new MergeEngine(dom, { canonicalize: (html) => html });
 
-const createDoc = () => daMerge.parse('<!DOCTYPE html><html><head></head><body></body></html>');
+const createDoc = () => mergeEngine.parse('<!DOCTYPE html><html><head></head><body></body></html>');
 
 async function readTestFile(path) {
   if (isNode) {
@@ -59,6 +59,6 @@ const spy = (fn) => {
 };
 
 export {
-  expect, readTestFile, isNode, dom, daMerge, rawMerge, canonicalize, createDoc, spy,
+  expect, readTestFile, isNode, dom, mergeEngine, rawMerge, canonicalize, createDoc, spy,
   sortAttributes, withoutGroups,
 };

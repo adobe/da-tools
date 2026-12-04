@@ -9,13 +9,13 @@
  * OF ANY KIND, either express or implied. See the License for the specific language
  * governing permissions and limitations under the License.
  */
-import { expect, daMerge, sortAttributes } from './test-utils.js';
+import { expect, mergeEngine, sortAttributes } from './test-utils.js';
 import {
   getRolloutBase, formatRolloutBase, isEmptyMain, countLocalBlocks, withBaselineRow,
   readMetadata, getElementMetadata, DA_METADATA_SELECTOR, ROLLOUT_BASE_KEY, ROLLOUT_ORDER_KEY,
 } from '../src/index.js';
 
-const { smartRollout, getSectionedMain, getBlockHashes } = daMerge;
+const { smartRollout, getSectionedMain, getBlockHashes } = mergeEngine;
 
 const PATH = '/org/site/page.html';
 const site = 'site';
@@ -24,7 +24,7 @@ const config = { config: { data: [] } };
 const rows = (metadata) => Object.entries(metadata)
   .map(([key, value]) => `<div><div>${key}</div><div>${value}</div></div>`).join('');
 
-const page = (main, metadata = {}) => daMerge.parse(`<body><header></header><main>${main}</main>${
+const page = (main, metadata = {}) => mergeEngine.parse(`<body><header></header><main>${main}</main>${
   Object.keys(metadata).length ? `<div class="da-metadata">${rows(metadata)}</div>` : ''
 }<footer></footer></body>`);
 
@@ -53,7 +53,7 @@ describe('smart-overwrite helpers', () => {
     expect(getSectionedMain(page('<div><p>A</p></div>'))).to.not.equal(null);
     expect(getSectionedMain(page('<p>Loose</p>'))).to.equal(null);
     expect(getSectionedMain(page('<div>Loose text</div>'))).to.equal(null);
-    expect(getSectionedMain(daMerge.parse('<body><p>No main</p></body>'))).to.equal(null);
+    expect(getSectionedMain(mergeEngine.parse('<body><p>No main</p></body>'))).to.equal(null);
   });
 
   it('treats main as empty only without text or attributes', () => {
@@ -70,7 +70,9 @@ describe('smart-overwrite helpers', () => {
   it('writes a new rolloutbase and drops the recorded order', () => {
     const doc = page('<div><p>A</p></div>', { [ROLLOUT_BASE_KEY]: 'old', [ROLLOUT_ORDER_KEY]: 'order', keep: 'me' });
     const html = withBaselineRow(doc, `${PATH}|abcdef012345`);
-    const metadata = getElementMetadata(daMerge.parse(html).querySelector(DA_METADATA_SELECTOR));
+    const metadata = getElementMetadata(
+      mergeEngine.parse(html).querySelector(DA_METADATA_SELECTOR),
+    );
     expect(metadata[ROLLOUT_BASE_KEY].content.textContent).to.equal(`${PATH}|abcdef012345`);
     expect(metadata[ROLLOUT_ORDER_KEY]).to.equal(undefined);
     expect(metadata.keep.text).to.equal('me');

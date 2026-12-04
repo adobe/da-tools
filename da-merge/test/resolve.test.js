@@ -14,13 +14,13 @@ import { expect, readTestFile, dom } from './test-utils.js';
 import {
   Y, adapter, v2Merge, mainOf, stateOf, htmlOf, texts,
 } from './resolve-utils.js';
-import DaMerge, {
+import MergeEngine, {
   CHOICE, HASHES_META, findGroup, groups, recordHashes, getDiffHash,
 } from '../src/index.js';
 import * as resolveEntry from '../src/resolve-entry.js';
 
-const GROUPED = await readTestFile('./mocks/resolve/grouped.html');
-const BASES = await readTestFile('./mocks/resolve/bases.html');
+const GROUPED = await readTestFile('./fixtures/resolve/grouped.html');
+const BASES = await readTestFile('./fixtures/resolve/bases.html');
 
 const page = (main) => `<body><header></header><main><div>${main}</div></main><footer></footer></body>`;
 const ANY_MARKUP = 'da-diff-deleted, da-diff-added, [da-diff-added], da-diff-base, [data-diff-group]';
@@ -404,13 +404,13 @@ describe('resolve', () => {
     });
   });
 
-  describe('DaMerge with a parser adapter', () => {
+  describe('MergeEngine with a parser adapter', () => {
     it('canonicalizes with the adapter and keeps an explicit canonicalize', () => {
-      const viaParts = new DaMerge({ ...dom, aem2doc: adapter.aem2doc, doc2aem: adapter.doc2aem });
+      const viaParts = new MergeEngine(dom, { aem2doc: adapter.aem2doc, doc2aem: adapter.doc2aem });
       expect(viaParts.resolve).to.be.a('function');
-      const explicit = new DaMerge({ ...dom, canonicalize: (html) => html });
+      const explicit = new MergeEngine(dom, { canonicalize: (html) => html });
       expect(explicit.resolve).to.equal(undefined);
-      expect(() => new DaMerge({ ...dom, aem2doc: adapter.aem2doc })).to.throw(TypeError);
+      expect(() => new MergeEngine(dom, { aem2doc: adapter.aem2doc })).to.throw(TypeError);
     });
   });
 });

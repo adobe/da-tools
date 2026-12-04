@@ -10,9 +10,9 @@
  * governing permissions and limitations under the License.
  */
 import {
-  expect, daMerge, rawMerge, dom, sortAttributes, withoutGroups,
+  expect, mergeEngine, rawMerge, dom, sortAttributes, withoutGroups,
 } from './test-utils.js';
-import DaMerge, {
+import MergeEngine, {
   removeLocTags, formatRolloutBase, getElementMetadata, DA_METADATA_SELECTOR,
 } from '../src/index.js';
 
@@ -27,11 +27,11 @@ const page = (main, metadata = {}) => `<body><header></header><main>${main}</mai
   Object.keys(metadata).length ? `<div class="da-metadata">${rows(metadata)}</div>` : ''
 }<footer></footer></body>`;
 
-const doc = (html, engine = daMerge) => engine.parse(html);
-const mainOf = (html, engine = daMerge) => doc(html, engine).querySelector('body > main').innerHTML;
+const doc = (html, engine = mergeEngine) => engine.parse(html);
+const mainOf = (html, engine = mergeEngine) => doc(html, engine).querySelector('body > main').innerHTML;
 const metadataOf = (html) => getElementMetadata(doc(html).querySelector(DA_METADATA_SELECTOR));
 
-const copy = (options, engine = daMerge) => engine.applyCopy({
+const copy = (options, engine = mergeEngine) => engine.applyCopy({
   path: PATH, site, config, ...options,
 });
 
@@ -42,7 +42,7 @@ const marker = (el) => ({
   reason: el.getAttribute('data-diff-reason'),
 });
 
-const markers = (html, engine = daMerge) => [...doc(`<body><main>${html}</main></body>`, engine)
+const markers = (html, engine = mergeEngine) => [...doc(`<body><main>${html}</main></body>`, engine)
   .querySelectorAll('da-diff-deleted, [da-diff-added], da-diff-added')].map(marker);
 
 const sectionsPerGroup = (html) => {
@@ -64,10 +64,10 @@ const resolveAsMine = (html) => {
 };
 
 describe('grouped diff markup', () => {
-  const toDoc = (main) => daMerge.parse(page(main));
+  const toDoc = (main) => mergeEngine.parse(page(main));
 
   it('groups a changed unit into one group with both sides', async () => {
-    const main = await daMerge.regionalDiff(toDoc('<div><p>A</p><p>B</p></div>'), toDoc('<div><p>A local</p><p>B</p></div>'));
+    const main = await mergeEngine.regionalDiff(toDoc('<div><p>A</p><p>B</p></div>'), toDoc('<div><p>A local</p><p>B</p></div>'));
     expect(markers(main.innerHTML)).to.deep.equal([
       {
         group: 'g1', side: 'source', kind: 'changed', reason: 'differs',
@@ -79,7 +79,7 @@ describe('grouped diff markup', () => {
   });
 
   it('gives separate changes their own groups, and a one-sided change kind added', async () => {
-    const main = await daMerge.regionalDiff(
+    const main = await mergeEngine.regionalDiff(
       toDoc('<div><p>A</p><p>B</p><p>C</p></div>'),
       toDoc('<div><p>A2</p><p>B</p><p>C</p><p>D local</p></div>'),
     );
@@ -91,7 +91,7 @@ describe('grouped diff markup', () => {
   });
 
   it('groups changed list items inside the list', async () => {
-    const main = await daMerge.regionalDiff(
+    const main = await mergeEngine.regionalDiff(
       toDoc('<div><ul><li>A</li><li>B</li><li>C</li></ul></div>'),
       toDoc('<div><ul><li>A</li><li>B local</li><li>C</li></ul></div>'),
     );
@@ -108,8 +108,8 @@ describe('grouped diff markup', () => {
   };
 
   it('marks a 3-way conflict as both-changed', async () => {
-    const base = await daMerge.getBlockHashes({ doc: toDoc(conflict.base), site, config });
-    const { html, review } = await daMerge.smartMerge({
+    const base = await mergeEngine.getBlockHashes({ doc: toDoc(conflict.base), site, config });
+    const { html, review } = await mergeEngine.smartMerge({
       base, source: toDoc(conflict.source), dest: toDoc(conflict.dest), site, config,
     });
     expect(review).to.equal(true);
@@ -128,8 +128,8 @@ describe('grouped diff markup', () => {
   const smartMarkers = async ({
     base, source, dest, withBase = false,
   }) => {
-    const hashes = await daMerge.getBlockHashes({ doc: toDoc(base), site, config });
-    const result = await daMerge.smartMerge({
+    const hashes = await mergeEngine.getBlockHashes({ doc: toDoc(base), site, config });
+    const result = await mergeEngine.smartMerge({
       base: hashes,
       source: toDoc(source),
       dest: toDoc(dest),
@@ -308,8 +308,8 @@ describe('grouped diff markup', () => {
 
   it('writes the base content of a conflict when the baseline page is given', async () => {
     const baselineDoc = toDoc(conflict.base);
-    const base = await daMerge.getBlockHashes({ doc: baselineDoc, site, config });
-    const { html } = await daMerge.smartMerge({
+    const base = await mergeEngine.getBlockHashes({ doc: baselineDoc, site, config });
+    const { html } = await mergeEngine.smartMerge({
       base, source: toDoc(conflict.source), dest: toDoc(conflict.dest), site, config, baselineDoc,
     });
     const result = doc(`<body><main>${html}</main></body>`);
@@ -321,8 +321,8 @@ describe('grouped diff markup', () => {
   });
 
   it('skips the base content when the baseline page does not match the stored baseline', async () => {
-    const base = await daMerge.getBlockHashes({ doc: toDoc(conflict.base), site, config });
-    const { html } = await daMerge.smartMerge({
+    const base = await mergeEngine.getBlockHashes({ doc: toDoc(conflict.base), site, config });
+    const { html } = await mergeEngine.smartMerge({
       base,
       source: toDoc(conflict.source),
       dest: toDoc(conflict.dest),
@@ -336,12 +336,12 @@ describe('grouped diff markup', () => {
 });
 
 describe('smartRollout with open markup', () => {
-  const toDoc = (main, metadata) => daMerge.parse(page(main, metadata));
+  const toDoc = (main, metadata) => mergeEngine.parse(page(main, metadata));
   const openGroup = '<da-diff-deleted data-mdast="ignore" data-diff-group="g1" data-diff-side="source" data-diff-kind="changed" data-diff-reason="both-changed"><p>A2</p></da-diff-deleted><p da-diff-added="" data-diff-group="g1" data-diff-side="local" data-diff-kind="changed">A local</p>';
 
   it('keeps an open group as is and merges the rest', async () => {
-    const base = formatRolloutBase(PATH, await daMerge.getBlockHashes({ doc: toDoc('<div><p>A</p><p>B</p></div>'), site, config }));
-    const result = await daMerge.smartRollout({
+    const base = formatRolloutBase(PATH, await mergeEngine.getBlockHashes({ doc: toDoc('<div><p>A</p><p>B</p></div>'), site, config }));
+    const result = await mergeEngine.smartRollout({
       source: toDoc('<div><p>A3</p><p>B2</p></div>'),
       dest: toDoc(`<div>${openGroup}<p>B</p></div>`, { rolloutbase: base }),
       path: PATH,
@@ -356,8 +356,8 @@ describe('smartRollout with open markup', () => {
   });
 
   it('clears an open group when the source now matches its local side', async () => {
-    const base = formatRolloutBase(PATH, await daMerge.getBlockHashes({ doc: toDoc('<div><p>A</p><p>B</p></div>'), site, config }));
-    const result = await daMerge.smartRollout({
+    const base = formatRolloutBase(PATH, await mergeEngine.getBlockHashes({ doc: toDoc('<div><p>A</p><p>B</p></div>'), site, config }));
+    const result = await mergeEngine.smartRollout({
       source: toDoc('<div><p>A local</p><p>B2</p></div>'),
       dest: toDoc(`<div>${openGroup}<p>B</p></div>`, { rolloutbase: base }),
       path: PATH,
@@ -370,8 +370,8 @@ describe('smartRollout with open markup', () => {
 
   describe('open groups inside a list', () => {
     const rollout = async (dest, source) => {
-      const base = formatRolloutBase(PATH, await daMerge.getBlockHashes({ doc: toDoc('<div><ul><li>A</li><li>B</li></ul></div>'), site, config }));
-      return daMerge.smartRollout({
+      const base = formatRolloutBase(PATH, await mergeEngine.getBlockHashes({ doc: toDoc('<div><ul><li>A</li><li>B</li></ul></div>'), site, config }));
+      return mergeEngine.smartRollout({
         source: toDoc(`<div>${source}</div>`),
         dest: toDoc(`<div>${dest}</div>`, { rolloutbase: base }),
         path: PATH,
@@ -408,8 +408,8 @@ describe('smartRollout with open markup', () => {
   });
 
   it('falls back to a full review with reason page-too-large above the size cap', async () => {
-    const base = formatRolloutBase(PATH, await daMerge.getBlockHashes({ doc: toDoc('<div><p>A</p><p>B</p></div>'), site, config }));
-    const result = await daMerge.smartRollout({
+    const base = formatRolloutBase(PATH, await mergeEngine.getBlockHashes({ doc: toDoc('<div><p>A</p><p>B</p></div>'), site, config }));
+    const result = await mergeEngine.smartRollout({
       source: toDoc('<div><p>A2</p><p>B</p></div>'),
       dest: toDoc('<div><p>A</p><p>B local</p></div>', { rolloutbase: base }),
       path: PATH,
@@ -423,8 +423,8 @@ describe('smartRollout with open markup', () => {
   });
 
   it('keeps one group for open grouped markup when the page is too large', async () => {
-    const base = formatRolloutBase(PATH, await daMerge.getBlockHashes({ doc: toDoc('<div><p>A</p><p>B</p></div>'), site, config }));
-    const result = await daMerge.smartRollout({
+    const base = formatRolloutBase(PATH, await mergeEngine.getBlockHashes({ doc: toDoc('<div><p>A</p><p>B</p></div>'), site, config }));
+    const result = await mergeEngine.smartRollout({
       source: toDoc('<div><p>A3</p><p>B</p></div>'),
       dest: toDoc(`<div>${openGroup}<p>B</p></div>`, { rolloutbase: base }),
       path: PATH,
@@ -458,7 +458,7 @@ describe('applyCopy', () => {
   });
 
   describe('canonicalize loss guard', () => {
-    const engine = (change) => new DaMerge({ ...dom, canonicalize: change });
+    const engine = (change) => new MergeEngine(dom, { canonicalize: change });
     const errorOf = (promise) => promise.then(() => null, (e) => e);
 
     it('refuses to copy when canonicalizing drops a second main', async () => {
@@ -517,7 +517,7 @@ describe('applyCopy', () => {
       const stale = '<div><div>rolloutbase</div><div>stale</div></div>';
       const target = page('<div><p>A local</p></div>').replace('<footer>', `<div class="da-metadata">${stale}<div><div>label</div><div>L</div></div>${stale}</div><footer>`);
       const source = page('<div><p>A</p></div>');
-      const marked = await daMerge.markInSync({
+      const marked = await mergeEngine.markInSync({
         source, target, path: PATH, site, config,
       });
       expect(marked.sync).to.equal('marked');
@@ -605,7 +605,7 @@ describe('applyCopy', () => {
     it('records a baseline when asked', async () => {
       const source = page('<div><p>A</p></div>');
       const result = await copy({ source, behavior: 'overwrite', recordBaseline: true });
-      const hashes = await daMerge.getBlockHashes({ doc: doc(source), site, config });
+      const hashes = await mergeEngine.getBlockHashes({ doc: doc(source), site, config });
       const expected = formatRolloutBase(PATH, hashes);
       expect(result.baseline).to.equal(expected);
       expect(metadataOf(result.html).rolloutbase.content.textContent).to.equal(expected);
@@ -758,7 +758,9 @@ describe('applyCopy', () => {
 
     it('reviews a snapshot merged back without its baseline, and keeps the target rows', async () => {
       const source = page('<div><p>A</p></div>');
-      const hashes = await daMerge.getBlockHashes({ doc: daMerge.parse(source), site, config });
+      const hashes = await mergeEngine.getBlockHashes({
+        doc: mergeEngine.parse(source), site, config,
+      });
       const base = formatRolloutBase(PATH, hashes);
       const target = page('<div><p>A local</p></div>', { rolloutbase: base, rolloutorder: 'x' });
       const result = await copy({
@@ -851,7 +853,7 @@ describe('metadata key case', () => {
 });
 
 describe('markInSync', () => {
-  const sync = (options) => daMerge.markInSync({
+  const sync = (options) => mergeEngine.markInSync({
     path: PATH, site, config, ...options,
   });
 
@@ -903,7 +905,7 @@ describe('markInSync', () => {
 describe('diffSummary', () => {
   it('summarizes groups, sides, reasons, and previews', () => {
     const html = page('<div><da-diff-base data-mdast="ignore" data-diff-group="g1"><p>Was</p></da-diff-base><da-diff-deleted data-mdast="ignore" data-diff-group="g1" data-diff-side="source" data-diff-kind="changed" data-diff-reason="both-changed"><p>Theirs</p></da-diff-deleted><p da-diff-added="" data-diff-group="g1" data-diff-side="local" data-diff-kind="changed">Mine</p></div><div><p da-diff-added="" data-diff-group="g2" data-diff-side="local" data-diff-kind="added" data-diff-reason="differs">New</p></div>');
-    const summary = daMerge.diffSummary(html);
+    const summary = mergeEngine.diffSummary(html);
     expect(summary.legacy).to.equal(false);
     expect(summary.groups).to.deep.equal([
       {
@@ -924,7 +926,7 @@ describe('diffSummary', () => {
   });
 
   it('flags markup without groups as legacy', () => {
-    const summary = daMerge.diffSummary(page('<div><da-diff-deleted data-mdast="ignore"><p>Up</p></da-diff-deleted><p da-diff-added="">Mine</p></div>'));
+    const summary = mergeEngine.diffSummary(page('<div><da-diff-deleted data-mdast="ignore"><p>Up</p></da-diff-deleted><p da-diff-added="">Mine</p></div>'));
     expect(summary.legacy).to.equal(true);
     expect(summary.groups).to.deep.equal([]);
   });

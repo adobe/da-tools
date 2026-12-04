@@ -17,8 +17,7 @@ export default defineConfig([
   globalIgnores([
     'coverage',
     'dist/*',
-    'da-merge/src/object_hash.js',
-    'da-merge/test/mocks/da-parser-v2/*',
+    'da-merge/src/utils/object_hash.js',
   ]),
   {
     languageOptions: {

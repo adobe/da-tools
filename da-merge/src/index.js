@@ -9,39 +9,39 @@
  * OF ANY KIND, either express or implied. See the License for the specific language
  * governing permissions and limitations under the License.
  */
-import createRegionalDiff from './regional-diff.js';
-import createSmartOverwrite from './smart-overwrite.js';
-import createApplyCopy from './apply-copy.js';
-import createResolve from './resolve.js';
-import { diffSummary } from './markup.js';
+import createRegionalDiff from './merge/regional-diff.js';
+import createSmartOverwrite from './merge/smart-overwrite.js';
+import createApplyCopy from './merge/apply-copy.js';
+import createResolve from './resolve/resolve.js';
+import { diffSummary } from './utils/markup.js';
 
 export {
   LOC_MARKERS, isSnapshotPath, removeLocTags,
-} from './regional-diff.js';
+} from './merge/regional-diff.js';
 export {
   DA_METADATA_SELECTOR, REVIEW_KEYS, readMetadata, getRolloutBase, formatRolloutBase,
   formatRolloutOrder, readRolloutOrder, isEmptyMain, withMetadataRow, withBaselineRow,
   countLocalBlocks, MAX_UNITS,
-} from './smart-overwrite.js';
+} from './merge/smart-overwrite.js';
 export {
   BEHAVIORS, OUTCOME, CANONICALIZE_LOSS, toPageHtml,
-} from './apply-copy.js';
-export { REASON } from './markup.js';
+} from './merge/apply-copy.js';
+export { REASON } from './utils/markup.js';
 export {
   CHOICE, HASHES_META, groups, findGroup, recordHashes,
-} from './resolve.js';
-export { default as daParserAdapter } from './da-parser-adapter.js';
-export { reviewHash } from './block-hash.js';
+} from './resolve/resolve.js';
+export { default as createParserAdapter } from './parser/parser-adapter.js';
+export { reviewHash } from './utils/block-hash.js';
 export {
   HASH_LENGTH, ACCEPTED_KEY, REJECTED_KEY, ROLLOUT_BASE_KEY, ROLLOUT_ORDER_KEY,
   hashContent, getDiffHash,
-} from './hashes.js';
-export { default as threeWayMerge } from './smart-merge.js';
-export { default as getElementMetadata } from './metadata.js';
+} from './utils/hashes.js';
+export { default as threeWayMerge } from './merge/smart-merge.js';
+export { default as getElementMetadata } from './utils/metadata.js';
 
-export default class DaMerge {
-  constructor({
-    DOMParser, Node, document, canonicalize, aem2doc, doc2aem,
+export default class MergeEngine {
+  constructor({ DOMParser, Node, document } = {}, {
+    canonicalize, aem2doc, doc2aem,
   } = {}) {
     const parsing = typeof aem2doc === 'function' && typeof doc2aem === 'function';
     const toCanonical = canonicalize ?? (parsing && ((html) => {
@@ -49,7 +49,7 @@ export default class DaMerge {
       return doc2aem(state.doc, metadata);
     }));
     if (!DOMParser || !Node || !document || typeof toCanonical !== 'function') {
-      throw new TypeError('DaMerge requires DOMParser, Node, document, and canonicalize (or aem2doc and doc2aem)');
+      throw new TypeError('MergeEngine requires a context with DOMParser, Node, and document, and an adapter with canonicalize (or aem2doc and doc2aem)');
     }
     this.parser = new DOMParser();
     const regional = createRegionalDiff({ document });

@@ -9,8 +9,8 @@
  * OF ANY KIND, either express or implied. See the License for the specific language
  * governing permissions and limitations under the License.
  */
-import { expect, daMerge, canonicalize } from './test-utils.js';
-import { reviewHash } from '../src/block-hash.js';
+import { expect, mergeEngine, canonicalize } from './test-utils.js';
+import { reviewHash } from '../src/utils/block-hash.js';
 import { formatRolloutBase } from '../src/index.js';
 
 const PATH = '/org/site/page.html';
@@ -24,11 +24,11 @@ const page = (main, metadata = {}) => `<body><header></header><main><div>${main}
   Object.keys(metadata).length ? `<div class="da-metadata">${rows(metadata)}</div>` : ''
 }<footer></footer></body>`;
 
-const copy = (options) => daMerge.applyCopy({
+const copy = (options) => mergeEngine.applyCopy({
   path: PATH, site, config, ...options,
 });
 
-const canonicalMain = (html) => daMerge.parse(canonicalize(html)).querySelector('main');
+const canonicalMain = (html) => mergeEngine.parse(canonicalize(html)).querySelector('main');
 
 const itemHash = (html, text) => reviewHash([...canonicalMain(html).querySelectorAll('li')]
   .find((li) => li.textContent.trim() === text));
@@ -42,13 +42,13 @@ const groupHash = (html) => {
 
 const group = (text) => `<div class="block-group-start"><div><div>start</div></div></div><p>${text}</p><div class="block-group-end"><div><div>end</div></div></div>`;
 
-const baseOf = (html) => daMerge.getBlockHashes({
-  doc: daMerge.parse(canonicalize(html)), site, config,
+const baseOf = (html) => mergeEngine.getBlockHashes({
+  doc: mergeEngine.parse(canonicalize(html)), site, config,
 });
 
 const MARKERS = 'da-diff-deleted, da-diff-added, [da-diff-added]';
-const markersOf = (html) => [...daMerge.parse(html).querySelectorAll(MARKERS)];
-const textOf = (html) => daMerge.parse(html).querySelector('main').textContent;
+const markersOf = (html) => [...mergeEngine.parse(html).querySelectorAll(MARKERS)];
+const textOf = (html) => mergeEngine.parse(html).querySelector('main').textContent;
 
 describe('review hashes of list items and block groups', () => {
   const list = (...items) => `<ul>${items.map((item) => `<li>${item}</li>`).join('')}</ul>`;
@@ -137,7 +137,7 @@ describe('review hashes of list items and block groups', () => {
       const result = await copy({
         source, target: page('', { rejectedHashes: itemHash(source, 'Only') }), behavior: 'smart-overwrite',
       });
-      expect(daMerge.parse(result.html).querySelector('main ul')).to.equal(null);
+      expect(mergeEngine.parse(result.html).querySelector('main ul')).to.equal(null);
     });
 
     it('leaves out a rejected source block group', async () => {
@@ -187,7 +187,7 @@ describe('review hashes of list items and block groups', () => {
       });
       const result = await copy({ source, target, behavior: 'smart-overwrite' });
       expect(result.report.contentChanged).to.equal(false);
-      const items = [...daMerge.parse(result.html ?? target).querySelectorAll('main li')]
+      const items = [...mergeEngine.parse(result.html ?? target).querySelectorAll('main li')]
         .map((li) => li.textContent);
       expect(items).to.deep.equal(['One', 'Two', 'Local', 'New']);
     });

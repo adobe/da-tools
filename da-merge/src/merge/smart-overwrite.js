@@ -9,10 +9,10 @@
  * OF ANY KIND, either express or implied. See the License for the specific language
  * governing permissions and limitations under the License.
  */
-import getElementMetadata from './metadata.js';
+import getElementMetadata from '../utils/metadata.js';
 import { LOC_MARKERS, isSnapshotPath, removeLocTags } from './regional-diff.js';
-import { REASON } from './markup.js';
-import { ROLLOUT_BASE_KEY, ROLLOUT_ORDER_KEY, getDiffHash } from './hashes.js';
+import { REASON } from '../utils/markup.js';
+import { ROLLOUT_BASE_KEY, ROLLOUT_ORDER_KEY, getDiffHash } from '../utils/hashes.js';
 
 export const DA_METADATA_SELECTOR = 'body > .da-metadata';
 const EMPTY_TAGS = new Set(['DIV', 'P', 'BR']);

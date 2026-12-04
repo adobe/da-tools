@@ -12,14 +12,17 @@
 const METADATA_MAP = 'daMetadata';
 
 /**
- * Wires @adobe/da-parser into the engine the same way for every caller.
- * @param {Object} parts Y (yjs), EditorState (prosemirror-state), and aem2doc, doc2aem,
- *   getSchema, yDocToProsemirror, prosemirrorToYXmlFragment (all from @adobe/da-parser)
+ * Adapts @adobe/da-parser to the engine's parser interface.
+ * @param {Object} options
+ * @param {Object} options.parser the da-parser module: `import * as parser from '@adobe/da-parser'`
+ * @param {Object} options.Y yjs
+ * @param {Function} options.EditorState from prosemirror-state
  * @returns {{ aem2doc: Function, doc2aem: Function, canonicalize: Function }}
  */
-export default function daParserAdapter({
-  Y, EditorState, aem2doc, doc2aem, getSchema, yDocToProsemirror, prosemirrorToYXmlFragment,
-}) {
+export default function createParserAdapter({ parser, Y, EditorState }) {
+  const {
+    aem2doc, doc2aem, getSchema, yDocToProsemirror, prosemirrorToYXmlFragment,
+  } = parser;
   const schema = getSchema();
   return {
     aem2doc(html) {

@@ -9,18 +9,18 @@
  * OF ANY KIND, either express or implied. See the License for the specific language
  * governing permissions and limitations under the License.
  */
-import { hashContent } from './hashes.js';
+import { hashContent } from '../utils/hashes.js';
 import threeWayMerge from './smart-merge.js';
 import {
   ADDED_TAG, BASE_TAG, DELETED_TAG, KIND, LOC_MARKERS, REASON, SIDE, attrString, createGroupIds,
   groupAttrs, markGroups, setGroupAttrs,
-} from './markup.js';
+} from '../utils/markup.js';
 import {
   dropDiffAttrs, getEquivalentSites, groupBlocks, hashBlock, isNotEmptyParagraphEl, normalizeLinks,
   reviewHash, sectionBlock, shortHash,
-} from './block-hash.js';
+} from '../utils/block-hash.js';
 
-export { LOC_MARKERS } from './markup.js';
+export { LOC_MARKERS } from '../utils/markup.js';
 
 const MIN_LIST_ITEMS_IN_COMMON = 2;
 const ADDED = 'added';

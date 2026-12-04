@@ -9,9 +9,9 @@
  * OF ANY KIND, either express or implied. See the License for the specific language
  * governing permissions and limitations under the License.
  */
-import { expect, daMerge, createDoc } from './test-utils.js';
+import { expect, mergeEngine, createDoc } from './test-utils.js';
 
-const { getBlockHashes } = daMerge;
+const { getBlockHashes } = mergeEngine;
 
 const CONFIG = { config: { data: [{ key: 'source.fragment.hostnames', value: 'main--other--org.aem.live' }] } };
 

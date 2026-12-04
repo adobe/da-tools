@@ -10,13 +10,13 @@
  * governing permissions and limitations under the License.
  */
 import {
-  expect, readTestFile, daMerge, createDoc, spy, sortAttributes, withoutGroups,
+  expect, readTestFile, mergeEngine, createDoc, spy, sortAttributes, withoutGroups,
 } from './test-utils.js';
 import { removeLocTags, getDiffHash } from '../src/index.js';
 
 const {
   regionalDiff, normalizeLinks, getBlockHashes, smartMerge, removeRejectedBlocks,
-} = daMerge;
+} = mergeEngine;
 
 function cleanHtmlWhitespace(html) {
   return withoutGroups(sortAttributes(html.replace(/>\s+</g, '><').trim().replace(/\s+/g, ' ').trim()));
@@ -41,49 +41,49 @@ describe('Regional diff', () => {
 
   it('Returns html with differences annotated when both have diffs', async () => {
     const original = createDoc();
-    original.body.innerHTML = await readTestFile('./mocks/diff-compare.html');
+    original.body.innerHTML = await readTestFile('./fixtures/diff-compare.html');
     const modified = createDoc();
-    modified.body.innerHTML = await readTestFile('./mocks/diff-compare-modified.html');
+    modified.body.innerHTML = await readTestFile('./fixtures/diff-compare-modified.html');
 
     // Removal of diff tags happens in mergeCopy and rolloutCopy so we have to call it directly here
     removeLocTags(modified);
     removeLocTags(original);
 
     const mainEl = await regionalDiff(original, modified);
-    const expectedDiffedMain = await readTestFile('./mocks/diff-compare-diffed.html');
+    const expectedDiffedMain = await readTestFile('./fixtures/diff-compare-diffed.html');
     expect(cleanHtmlWhitespace(mainEl.outerHTML))
       .to.equal(cleanHtmlWhitespace(expectedDiffedMain));
   });
 
   it('Returns html with differences annotated', async () => {
     const original = createDoc();
-    original.body.innerHTML = await readTestFile('./mocks/lang-content.html');
+    original.body.innerHTML = await readTestFile('./fixtures/lang-content.html');
     const modified = createDoc();
-    modified.body.innerHTML = await readTestFile('./mocks/regional-content.html');
+    modified.body.innerHTML = await readTestFile('./fixtures/regional-content.html');
     const mainEl = await regionalDiff(original, modified);
-    const expectedDiffedMain = await readTestFile('./mocks/diffedMain.html');
+    const expectedDiffedMain = await readTestFile('./fixtures/diffedMain.html');
     expect(cleanHtmlWhitespace(mainEl.outerHTML))
       .to.equal(cleanHtmlWhitespace(expectedDiffedMain));
   });
 
   it('Returns html with differences annotated when hash metadata is present', async () => {
     const original = createDoc();
-    original.body.innerHTML = await readTestFile('./mocks/lang-content.html');
+    original.body.innerHTML = await readTestFile('./fixtures/lang-content.html');
     const modified = createDoc();
-    modified.body.innerHTML = await readTestFile('./mocks/regional-content-metadata.html');
+    modified.body.innerHTML = await readTestFile('./fixtures/regional-content-metadata.html');
     const acceptedHashes = ['9cf95b80d46d'];
     const rejectedHashes = ['66962da704a6', '89071ca4be97'];
     const mainEl = await regionalDiff(original, modified, acceptedHashes, rejectedHashes);
-    const expectedDiffedMain = await readTestFile('./mocks/diffedMain-metadata.html');
+    const expectedDiffedMain = await readTestFile('./fixtures/diffedMain-metadata.html');
     expect(cleanHtmlWhitespace(mainEl.outerHTML))
       .to.equal(cleanHtmlWhitespace(expectedDiffedMain));
   });
 
   it('Returns html with differences annotated when only rejected hashes are present', async () => {
     const original = createDoc();
-    original.body.innerHTML = await readTestFile('./mocks/lang-content.html');
+    original.body.innerHTML = await readTestFile('./fixtures/lang-content.html');
     const modified = createDoc();
-    modified.body.innerHTML = await readTestFile('./mocks/regional-content-metadata.html');
+    modified.body.innerHTML = await readTestFile('./fixtures/regional-content-metadata.html');
     // Replace metadata with only rejected hashes
     const metadata = modified.querySelector('.da-metadata');
     metadata.innerHTML = `
@@ -99,10 +99,10 @@ describe('Regional diff', () => {
 
   it('Returns html with differences annotated when metadata is malformed', async () => {
     const original = createDoc();
-    original.body.innerHTML = await readTestFile('./mocks/lang-content.html');
+    original.body.innerHTML = await readTestFile('./fixtures/lang-content.html');
     const modified = createDoc();
-    // modified.body.innerHTML = await readTestFile('./mocks/regional-content-metadata.html');
-    modified.body.innerHTML = await readTestFile('./mocks/regional-content.html');
+    // modified.body.innerHTML = await readTestFile('./fixtures/regional-content-metadata.html');
+    modified.body.innerHTML = await readTestFile('./fixtures/regional-content.html');
     // Add malformed metadata
     const body = modified.querySelector('body');
     const metadata = modified.createElement('div');
@@ -120,69 +120,69 @@ describe('Regional diff', () => {
     `;
     const mainEl = await regionalDiff(original, modified);
     // Should behave same as no metadata case since hashes are invalid
-    const expectedDiffedMain = await readTestFile('./mocks/diffedMain.html');
+    const expectedDiffedMain = await readTestFile('./fixtures/diffedMain.html');
     expect(cleanHtmlWhitespace(mainEl.outerHTML))
       .to.equal(cleanHtmlWhitespace(expectedDiffedMain));
   });
 
   it('Correctly handles list modifications with additions and deletions', async () => {
     const original = createDoc();
-    original.body.innerHTML = await readTestFile('./mocks/list-content-original.html');
+    original.body.innerHTML = await readTestFile('./fixtures/list-content-original.html');
     const modified = createDoc();
-    modified.body.innerHTML = await readTestFile('./mocks/list-content-modified.html');
+    modified.body.innerHTML = await readTestFile('./fixtures/list-content-modified.html');
     const mainEl = await regionalDiff(original, modified);
-    const expectedDiffedMain = await readTestFile('./mocks/list-content-diffed.html');
+    const expectedDiffedMain = await readTestFile('./fixtures/list-content-diffed.html');
     expect(cleanHtmlWhitespace(mainEl.outerHTML))
       .to.equal(cleanHtmlWhitespace(expectedDiffedMain));
   });
 
   it('Returns html with us/en vs au/en differences annotated', async () => {
     const original = createDoc();
-    original.body.innerHTML = await readTestFile('./mocks/financial-services-us-en.html');
+    original.body.innerHTML = await readTestFile('./fixtures/financial-services-us-en.html');
     const modified = createDoc();
-    modified.body.innerHTML = await readTestFile('./mocks/financial-services-au-en.html');
+    modified.body.innerHTML = await readTestFile('./fixtures/financial-services-au-en.html');
     const mainEl = await regionalDiff(original, modified);
-    const expectedDiffedMain = await readTestFile('./mocks/financial-services-merged.html');
+    const expectedDiffedMain = await readTestFile('./fixtures/financial-services-merged.html');
     expect(cleanHtmlWhitespace(mainEl.outerHTML))
       .to.equal(cleanHtmlWhitespace(expectedDiffedMain));
   });
 
   it('Handle block group differences with sections', async () => {
     const original = createDoc();
-    original.body.innerHTML = await readTestFile('./mocks/block-group-us.html');
+    original.body.innerHTML = await readTestFile('./fixtures/block-group-us.html');
     const modified = createDoc();
-    modified.body.innerHTML = await readTestFile('./mocks/block-group-au.html');
+    modified.body.innerHTML = await readTestFile('./fixtures/block-group-au.html');
     const mainEl = await regionalDiff(original, modified);
-    const expectedDiffedMain = await readTestFile('./mocks/block-group-merged.html');
+    const expectedDiffedMain = await readTestFile('./fixtures/block-group-merged.html');
     expect(cleanHtmlWhitespace(mainEl.outerHTML))
       .to.equal(cleanHtmlWhitespace(expectedDiffedMain));
   });
 
   it('Handle block group only added in modified document', async () => {
     const original = createDoc();
-    original.body.innerHTML = await readTestFile('./mocks/block-group-added-only-us.html');
+    original.body.innerHTML = await readTestFile('./fixtures/block-group-added-only-us.html');
     const modified = createDoc();
-    modified.body.innerHTML = await readTestFile('./mocks/block-group-added-only-au.html');
+    modified.body.innerHTML = await readTestFile('./fixtures/block-group-added-only-au.html');
     const mainEl = await regionalDiff(original, modified);
-    const expectedDiffedMain = await readTestFile('./mocks/block-group-added-only-merged.html');
+    const expectedDiffedMain = await readTestFile('./fixtures/block-group-added-only-merged.html');
     expect(cleanHtmlWhitespace(mainEl.outerHTML))
       .to.equal(cleanHtmlWhitespace(expectedDiffedMain));
   });
 
   it('Handle block group only deleted from modified document', async () => {
     const original = createDoc();
-    original.body.innerHTML = await readTestFile('./mocks/block-group-deleted-only-us.html');
+    original.body.innerHTML = await readTestFile('./fixtures/block-group-deleted-only-us.html');
     const modified = createDoc();
-    modified.body.innerHTML = await readTestFile('./mocks/block-group-deleted-only-au.html');
+    modified.body.innerHTML = await readTestFile('./fixtures/block-group-deleted-only-au.html');
     const mainEl = await regionalDiff(original, modified);
-    const expectedDiffedMain = await readTestFile('./mocks/block-group-deleted-only-merged.html');
+    const expectedDiffedMain = await readTestFile('./fixtures/block-group-deleted-only-merged.html');
     expect(cleanHtmlWhitespace(mainEl.outerHTML))
       .to.equal(cleanHtmlWhitespace(expectedDiffedMain));
   });
 });
 
 describe('list item review markers', () => {
-  const toDoc = (main) => daMerge.parse(`<body><main><div>${main}</div></main></body>`);
+  const toDoc = (main) => mergeEngine.parse(`<body><main><div>${main}</div></main></body>`);
 
   it('removeLocTags keeps the content of an added list item', () => {
     const doc = toDoc('<ul><li>A</li><li><da-diff-added><strong>Local</strong></da-diff-added></li><li><da-diff-deleted>Up</da-diff-deleted></li></ul>');

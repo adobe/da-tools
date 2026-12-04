@@ -9,26 +9,27 @@
  * OF ANY KIND, either express or implied. See the License for the specific language
  * governing permissions and limitations under the License.
  */
-import { expect, dom, daMerge } from './test-utils.js';
-import DaMerge from '../src/index.js';
+import { expect, dom, mergeEngine } from './test-utils.js';
+import MergeEngine from '../src/index.js';
 
-describe('DaMerge', () => {
+describe('MergeEngine', () => {
   it('requires DOMParser, Node, document, and canonicalize', () => {
     const canonicalize = (html) => html;
-    expect(() => new DaMerge()).to.throw(TypeError);
-    expect(() => new DaMerge({ ...dom, Node: undefined, canonicalize })).to.throw(TypeError);
-    expect(() => new DaMerge(dom)).to.throw(TypeError);
-    expect(() => new DaMerge({ ...dom, canonicalize })).to.not.throw();
+    expect(() => new MergeEngine()).to.throw(TypeError);
+    expect(() => new MergeEngine({ ...dom, Node: undefined }, { canonicalize }))
+      .to.throw(TypeError);
+    expect(() => new MergeEngine(dom, {})).to.throw(TypeError);
+    expect(() => new MergeEngine(dom, { canonicalize })).to.not.throw();
   });
 
   it('parses a body-only DA page into body and main', () => {
-    const doc = daMerge.parse('<body><header></header><main><div><p>Hi</p></div></main><footer></footer></body>');
+    const doc = mergeEngine.parse('<body><header></header><main><div><p>Hi</p></div></main><footer></footer></body>');
     expect(doc.body.querySelector(':scope > main > div > p')?.textContent).to.equal('Hi');
     expect(doc.documentElement.nodeName).to.equal('HTML');
   });
 
   it('parses a full HTML document unchanged', () => {
-    const doc = daMerge.parse('<!DOCTYPE html><html><head><title>T</title></head><body><main><div><p>Hi</p></div></main></body></html>');
+    const doc = mergeEngine.parse('<!DOCTYPE html><html><head><title>T</title></head><body><main><div><p>Hi</p></div></main></body></html>');
     expect(doc.querySelector('head > title').textContent).to.equal('T');
     expect(doc.querySelector('body > main p').textContent).to.equal('Hi');
   });

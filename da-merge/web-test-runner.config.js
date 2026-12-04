@@ -13,9 +13,9 @@
 export default {
   coverageConfig: {
     exclude: [
-      '**/mocks/**',
+      '**/fixtures/**',
       '**/node_modules/**',
-      '**/src/object_hash.js',
+      '**/src/utils/object_hash.js',
     ],
   },
   nodeResolve: true,

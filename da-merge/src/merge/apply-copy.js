@@ -14,9 +14,9 @@ import {
   DA_METADATA_SELECTOR, REVIEW_KEYS, MAX_UNITS, readMetadata, getRolloutBase, formatRolloutBase,
   readRolloutOrder, isEmptyMain, withMetadataRow, withBaselineRow, countLocalBlocks, metadataKey,
 } from './smart-overwrite.js';
-import { ROLLOUT_BASE_KEY, ROLLOUT_ORDER_KEY } from './hashes.js';
-import getElementMetadata from './metadata.js';
-import { BASE_TAG, REASON, diffSummary } from './markup.js';
+import { ROLLOUT_BASE_KEY, ROLLOUT_ORDER_KEY } from '../utils/hashes.js';
+import getElementMetadata from '../utils/metadata.js';
+import { BASE_TAG, REASON, diffSummary } from '../utils/markup.js';
 
 export const BEHAVIORS = ['overwrite', 'merge', 'smart-overwrite', 'create-only'];
 

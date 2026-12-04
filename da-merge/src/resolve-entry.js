@@ -11,13 +11,13 @@
  */
 export {
   default as createResolve, CHOICE, HASHES_META, groups, findGroup, recordHashes,
-} from './resolve.js';
-export { default as daParserAdapter } from './da-parser-adapter.js';
+} from './resolve/resolve.js';
+export { default as createParserAdapter } from './parser/parser-adapter.js';
 export {
   ADDED_TAG, DELETED_TAG, BASE_TAG, LOC_MARKERS, SIDE, KIND, REASON, diffSummary,
-} from './markup.js';
+} from './utils/markup.js';
 export {
   HASH_LENGTH, ACCEPTED_KEY, REJECTED_KEY, hashContent, getDiffHash,
-} from './hashes.js';
-export { reviewHash, hashBlock, shortHash, normalizeLinks } from './block-hash.js';
-export { default as getElementMetadata } from './metadata.js';
+} from './utils/hashes.js';
+export { reviewHash, hashBlock, shortHash, normalizeLinks } from './utils/block-hash.js';
+export { default as getElementMetadata } from './utils/metadata.js';

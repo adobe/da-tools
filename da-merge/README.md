@@ -1,4 +1,4 @@
-# DA Merge
+# Merge Engine
 
 The merge engine for DA copies (loc and MSM). It compares a source page with a target page and returns the page to save. Where an author must decide, the page holds diff markup that the editor shows as a review.
 
@@ -12,15 +12,16 @@ npm install @adobe/da-merge
 
 ## Create an engine
 
-Pass in a DOM implementation and a canonicalizer once, when you create the engine.
+Pass in a context (the DOM) and an adapter (the parser) once, when you create the engine.
 
-- **DOM:** the browser's globals, or [linkedom](https://github.com/WebReflection/linkedom) in a worker or Node.js.
+- **context:** `{ DOMParser, Node, document }`, the DOM the engine runs in: the browser's globals, or [linkedom](https://github.com/WebReflection/linkedom) in a worker or Node.js.
+- **adapter:** `{ canonicalize }`, or `{ aem2doc, doc2aem }` to also resolve reviews (see below).
 - **canonicalize:** turns page HTML into the form the editor saves. Pages are compared in this form, so an unedited page never shows false local edits. It must return the content in `main > div` sections, as da-parser does. Use [`@adobe/da-parser`](../da-parser), the same version the editors run.
 
 ```javascript
 import * as Y from 'yjs';
 import { aem2doc, doc2aem } from '@adobe/da-parser';
-import DaMerge from '@adobe/da-merge';
+import MergeEngine from '@adobe/da-merge';
 
 const canonicalize = (html) => {
   const ydoc = new Y.Doc();
@@ -29,30 +30,27 @@ const canonicalize = (html) => {
 };
 
 // Browser
-const merge = new DaMerge({ DOMParser, Node, document, canonicalize });
+const merge = new MergeEngine({ DOMParser, Node, document }, { canonicalize });
 
 // Worker or Node.js
 import { parseHTML } from 'linkedom';
 const dom = parseHTML('<!DOCTYPE html><html><body></body></html>');
-const workerMerge = new DaMerge({
-  DOMParser: dom.DOMParser, Node: dom.Node, document: dom.document, canonicalize,
-});
+const workerMerge = new MergeEngine(
+  { DOMParser: dom.DOMParser, Node: dom.Node, document: dom.document },
+  { canonicalize },
+);
 ```
 
-To also resolve reviews, pass `aem2doc(html) → { state, metadata }` and `doc2aem(doc, metadata) → html` instead of `canonicalize`. `daParserAdapter` builds all three from da-parser, so every caller wires it the same way. Without `canonicalize`, the engine canonicalizes with `doc2aem(aem2doc(html))`.
+To also resolve reviews, the adapter provides `aem2doc(html) → { state, metadata }` and `doc2aem(doc, metadata) → html`. `createParserAdapter` builds both, and `canonicalize`, from da-parser. Without `canonicalize`, the engine canonicalizes with `doc2aem(aem2doc(html))`.
 
 ```javascript
 import * as Y from 'yjs';
 import { EditorState } from 'prosemirror-state';
-import {
-  aem2doc, doc2aem, getSchema, yDocToProsemirror, prosemirrorToYXmlFragment,
-} from '@adobe/da-parser';
-import DaMerge, { daParserAdapter } from '@adobe/da-merge';
+import * as parser from '@adobe/da-parser';
+import MergeEngine, { createParserAdapter } from '@adobe/da-merge';
 
-const parser = daParserAdapter({
-  Y, EditorState, aem2doc, doc2aem, getSchema, yDocToProsemirror, prosemirrorToYXmlFragment,
-});
-const merge = new DaMerge({ DOMParser, Node, document, ...parser });
+const adapter = createParserAdapter({ parser, Y, EditorState });
+const merge = new MergeEngine({ DOMParser, Node, document }, adapter);
 ```
 
 ## Copy a page
@@ -121,11 +119,12 @@ Resolving turns a choice into a ProseMirror transaction, and records the review 
 
 ```javascript
 import {
-  createResolve, daParserAdapter, CHOICE, groups, findGroup, recordHashes, HASHES_META,
+  createResolve, createParserAdapter, CHOICE, groups, findGroup, recordHashes, HASHES_META,
 } from '@adobe/da-merge/resolve';
+import * as parser from '@adobe/da-parser';
 
-const parser = daParserAdapter({ Y, EditorState, aem2doc, doc2aem, getSchema, yDocToProsemirror, prosemirrorToYXmlFragment });
-const engine = createResolve({ DOMParser, ...parser });
+const adapter = createParserAdapter({ parser, Y, EditorState });
+const engine = createResolve({ DOMParser, ...adapter });
 
 const metadata = ydoc.getMap('daMetadata');
 const tr = engine.resolve({
@@ -135,7 +134,7 @@ const tr = engine.resolve({
 if (tr) view.dispatch(tr);
 ```
 
-`@adobe/da-merge/resolve` holds only the resolve code, the markup constants, and the hash functions. It does not bundle da-parser. A `DaMerge` created with `aem2doc` and `doc2aem` has the same methods.
+`@adobe/da-merge/resolve` holds only the resolve code, the markup constants, and the hash functions. It does not bundle da-parser. A `MergeEngine` created with an adapter that has `aem2doc` and `doc2aem` has the same methods.
 
 | Method | Does |
 |---|---|
@@ -228,4 +227,16 @@ npm test
 
 The same tests run in Chrome and in Node.js with linkedom.
 
-The resolve tests need diff markup v2 in da-parser ([adobe/da-tools#48](https://github.com/adobe/da-tools/pull/48)). Until it is released, they use a copy of its parser in `test/mocks/da-parser-v2` (`f10d615`).
+The resolve tests use the real `@adobe/da-parser` from this repository. HTML fixtures are in `test/fixtures`.
+
+## Layout
+
+```
+src/
+├── index.js           # MergeEngine and the public API
+├── resolve-entry.js   # the `@adobe/da-merge/resolve` entry
+├── merge/             # regional diff, three-way merge, smart overwrite, apply copy
+├── resolve/           # resolve a review choice into a ProseMirror transaction
+├── parser/            # createParserAdapter: da-parser to the engine's parser interface
+└── utils/             # diff markup, hashes, block hashes, metadata
+```

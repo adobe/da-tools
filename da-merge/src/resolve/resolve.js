@@ -9,17 +9,17 @@
  * OF ANY KIND, either express or implied. See the License for the specific language
  * governing permissions and limitations under the License.
  */
-import { ACCEPTED_KEY, REJECTED_KEY } from './hashes.js';
-import { SIDE, diffSummary } from './markup.js';
+import { ACCEPTED_KEY, REJECTED_KEY } from '../utils/hashes.js';
+import { SIDE, diffSummary } from '../utils/markup.js';
 import {
   groupBlocks, isNotEmptyParagraphEl, reviewHash, sectionBlock,
-} from './block-hash.js';
+} from '../utils/block-hash.js';
 
 export const CHOICE = Object.freeze({
   source: 'source', mine: 'mine', both: 'both', neither: 'neither',
 });
 
-export const HASHES_META = 'daMerge/hashes';
+export const HASHES_META = 'mergeEngine/hashes';
 
 const SIDE_OF_TYPE = { diff_deleted: SIDE.source, diff_added: SIDE.local };
 const LISTS = ['bullet_list', 'ordered_list'];
