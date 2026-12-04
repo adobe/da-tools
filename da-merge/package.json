@@ -48,5 +48,8 @@
     "prosemirror-state": "1.4.4",
     "prosemirror-transform": "1.10.5",
     "yjs": "13.6.33"
+  },
+  "lint-staged": {
+    "*.js": "eslint"
   }
 }
