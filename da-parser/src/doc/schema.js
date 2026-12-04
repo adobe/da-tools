@@ -411,7 +411,6 @@ export function getSchema() {
   // Update diff nodes to allow list_item after list nodes are added
   nodes = nodes.update('diff_deleted', { ...nodes.get('diff_deleted'), content: '(block | list_item)+' });
   nodes = nodes.update('diff_added', { ...nodes.get('diff_added'), content: '(block | list_item)+' });
-  nodes = nodes.update('diff_base', { ...nodes.get('diff_base'), content: '(block | list_item)+' });
   nodes = nodes.update('loc_deleted', { ...nodes.get('loc_deleted'), content: '(block | list_item)+' });
   nodes = nodes.update('loc_added', { ...nodes.get('loc_added'), content: '(block | list_item)+' });
 

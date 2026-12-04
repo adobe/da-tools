@@ -10,8 +10,10 @@
  * governing permissions and limitations under the License.
  */
 import * as Y from 'yjs';
+import { Fragment } from 'prosemirror-model';
 import { expect } from './test-utils.js';
 import { aem2doc, doc2aem } from '../src/doc/parser.js';
+import { getSchema } from '../src/doc/schema.js';
 
 const collapseWhitespace = (str) => str.replace(/\s+/g, ' ').replace(/>\s+</g, '><').trim();
 
@@ -69,6 +71,23 @@ describe('Diff markup v2', () => {
   it('round trips da-diff-base holding a list', () => {
     const html = page('<da-diff-base data-mdast="ignore" data-diff-group="g2"><ul><li>Old item</li></ul></da-diff-base><p>After</p>');
     expect(roundTrip(html)).to.equal(html);
+  });
+
+  it('keeps da-diff-base holding whole lists stable over repeated saves', () => {
+    const html = page('<da-diff-base data-mdast="ignore" data-diff-group="g2"><ul><li>Old one</li><li>Old two</li></ul><ol><li>Old three</li></ol></da-diff-base><ul><li>New</li></ul>');
+    const first = roundTrip(html);
+    expect(first).to.equal(html);
+    expect(roundTrip(first)).to.equal(html);
+  });
+
+  it('allows only blocks in da-diff-base', () => {
+    const { nodes } = getSchema();
+    const para = nodes.paragraph.create();
+    const item = nodes.list_item.create(null, para);
+    const list = nodes.bullet_list.create(null, item);
+    expect(nodes.diff_base.validContent(Fragment.from(para))).to.equal(true);
+    expect(nodes.diff_base.validContent(Fragment.from(list))).to.equal(true);
+    expect(nodes.diff_base.validContent(Fragment.from(item))).to.equal(false);
   });
 
   it('round trips v2 attributes on an added linked picture', () => {
