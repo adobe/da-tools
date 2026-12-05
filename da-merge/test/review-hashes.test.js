@@ -193,3 +193,21 @@ describe('review hashes of list items and block groups', () => {
     });
   });
 });
+
+describe('review hashes of <pre> blocks', () => {
+  const pre = (indent) => `<pre><code>if ready:\n${indent}finish()</code></pre>`;
+  const hashOf = (html) => reviewHash(canonicalMain(page(html)).querySelector('pre'));
+
+  it('differs when only the indentation inside <pre> differs', () => {
+    expect(hashOf(pre('    '))).to.not.equal(hashOf(pre('        ')));
+  });
+
+  it('is stable for identical <pre> content', () => {
+    expect(hashOf(pre('    '))).to.equal(hashOf(pre('    ')));
+  });
+
+  it('differs for block groups that only differ in <pre> indentation', () => {
+    const grouped = (indent) => `<div class="block-group-start"><div><div>start</div></div></div>${pre(indent)}<div class="block-group-end"><div><div>end</div></div></div>`;
+    expect(groupHash(page(grouped('    ')))).to.not.equal(groupHash(page(grouped('        '))));
+  });
+});

@@ -159,8 +159,7 @@ const preText = (el) => (el.matches?.('pre') ? [el] : [...(el.querySelectorAll?.
 export function hashBlock(block, { smart = false } = {}) {
   const toHashString = (el) => {
     const normalized = normalizeHTMLFromElement(el);
-    if (!smart) return normalized;
-    if (el.isSection) return `${normalized}${el.openTag}`;
+    if (el.isSection) return smart ? `${normalized}${el.openTag}` : normalized;
     const pre = preText(el);
     return pre ? `${normalized}${pre}` : normalized;
   };

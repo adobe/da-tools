@@ -931,3 +931,27 @@ describe('diffSummary', () => {
     expect(summary.groups).to.deep.equal([]);
   });
 });
+
+describe('whitespace inside <pre>', () => {
+  const code = (finishIndent) => `<pre><code>def run():\n    if ready:\n        start()\n${finishIndent}finish()</code></pre>`;
+  const source = page(`<div>${code('    ')}</div>`);
+  const target = page(`<div>${code('        ')}</div>`);
+
+  it('marks an indentation-only change for review in a two-way merge', async () => {
+    const result = await copy({ source, target, behavior: 'merge', recordBaseline: false });
+    expect(result.report.outcome).to.equal('needs-review');
+    expect(result.report.counts.needsReview).to.be.greaterThan(0);
+    expect(markers(mainOf(result.html)).length).to.be.greaterThan(0);
+  });
+
+  it('does not treat an indentation-only change as unchanged when recording a baseline', async () => {
+    const result = await copy({ source, target, behavior: 'merge', recordBaseline: true });
+    expect(result.report.outcome).to.not.equal('unchanged');
+    expect(result.report.counts.needsReview).to.be.greaterThan(0);
+  });
+
+  it('still treats identical code as unchanged', async () => {
+    const result = await copy({ source, target: source, behavior: 'merge', recordBaseline: true });
+    expect(result.report.outcome).to.equal('unchanged');
+  });
+});

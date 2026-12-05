@@ -44,7 +44,7 @@ export function toPageHtml(main, metadata = {}) {
 }
 
 const mainHtml = (doc) => doc.querySelector('body > main')?.innerHTML ?? '';
-const collapsed = (html) => html.replace(/\s+/g, ' ');
+const collapsed = (html) => html.replace(/(<pre[\s>][\s\S]*?<\/pre>)|\s+/g, (match, pre) => pre ?? ' ');
 
 function withLabels(metadata, labels = {}) {
   Object.entries(LABEL_KEYS).forEach(([side, key]) => {
