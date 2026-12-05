@@ -167,3 +167,40 @@ describe('resolve, then copy again', () => {
     expect(textOf(offered.html)).to.include('new');
   });
 });
+
+describe('similar lists are paired one to one', () => {
+  const ul = (...items) => `<ul>${items.map((item) => `<li>${item}</li>`).join('')}</ul>`;
+  const sections = (...lists) => `<body><header></header><main>${lists.map((html) => `<div>${html}</div>`).join('')}</main><footer></footer></body>`;
+  const MARKERS = 'da-diff-deleted, da-diff-added, [da-diff-added], da-diff-base';
+  const markerCount = (html) => v2Merge.parse(html).querySelectorAll(MARKERS).length;
+  const resolveAll = (html, choice) => v2Merge.resolveAllHtml(html, choice, hashing) ?? html;
+  const merged = (source, target) => v2Merge.applyCopy({
+    path: PATH, site, config, source, target, behavior: 'merge', recordBaseline: false,
+  });
+
+  const expectSettles = (html) => {
+    expect(markerCount(html)).to.be.greaterThan(0);
+    expect(v2Merge.parse(html).querySelectorAll('li li, li :is(da-diff-added, da-diff-deleted) :is(da-diff-added, da-diff-deleted)').length).to.equal(0);
+    [CHOICE.mine, CHOICE.source].forEach((choice) => {
+      expect(markerCount(resolveAll(html, choice)), choice).to.equal(0);
+    });
+  };
+
+  it('settles when two source lists resemble one target list', async () => {
+    const source = sections(ul('A', 'B', 'C'), ul('A', 'B', 'D'));
+    const target = sections(ul('A', 'B', 'E'));
+    const { html } = await merged(source, target);
+    expectSettles(html);
+    expect(textOf(resolveAll(html, CHOICE.mine))).to.not.include('C');
+    expect(textOf(resolveAll(html, CHOICE.source))).to.not.include('E');
+  });
+
+  it('settles when one source list resembles two target lists', async () => {
+    const source = sections(ul('A', 'B', 'E'));
+    const target = sections(ul('A', 'B', 'C'), ul('A', 'B', 'D'));
+    const { html } = await merged(source, target);
+    expectSettles(html);
+    expect(textOf(resolveAll(html, CHOICE.mine))).to.not.include('E');
+    expect(textOf(resolveAll(html, CHOICE.source))).to.not.match(/C|D/);
+  });
+});

@@ -85,7 +85,7 @@ export default function createRegionalDiff({ document }) {
 
   const listElToBlockMap = (listItems) => [...listItems].map((item) => ({
     hash: item.hash,
-    block: item,
+    block: item.cloneNode(true),
   }));
 
   function createWrapper(tag) {
@@ -122,34 +122,35 @@ export default function createRegionalDiff({ document }) {
       return item.block.outerHTML;
     }).join('');
 
+  function findListMatch(addedList, deletedLists) {
+    const addedItemHashes = getListHashes(addedList.block);
+    return deletedLists.reduce((best, deletedList) => {
+      if (addedList.block.nodeName !== deletedList.block.nodeName) return best;
+      const deletedItemHashes = getListHashes(deletedList.block);
+      const common = addedItemHashes.filter((hash) => deletedItemHashes.includes(hash)).length;
+      return common >= MIN_LIST_ITEMS_IN_COMMON && (!best || common > best.common)
+        ? { deletedList, common }
+        : best;
+    }, null)?.deletedList;
+  }
+
   function checkLists(res, decisions) {
     let result = res;
     const [addedLists, deletedLists] = getLists(result);
-    // see if any of the added lists children match with any deleted list children
+    const available = [...deletedLists];
     addedLists.forEach((addedList) => {
-      const addedItemHashes = getListHashes(addedList.block);
-      deletedLists.forEach((deletedList) => {
-        if (addedList.block.nodeName !== deletedList.block.nodeName) {
-          return;
-        }
-        const deletedItemHashes = getListHashes(deletedList.block);
-        const commonHashes = addedItemHashes.filter((hash) => deletedItemHashes.includes(hash));
+      const deletedList = findListMatch(addedList, available);
+      if (!deletedList) return;
+      available.splice(available.indexOf(deletedList), 1);
+      result = result.filter((item) => item !== deletedList);
 
-        if (commonHashes.length >= MIN_LIST_ITEMS_IN_COMMON) {
-          // lists have 2+ common listItems, so we assume that the langstore list has been modified
+      const addedListItems = listElToBlockMap(addedList.block.children);
+      const deletedListItems = listElToBlockMap(deletedList.block.children);
 
-          // remove the deleted list
-          result = result.filter((item) => item.hash !== deletedList.hash);
-
-          const addedListItems = listElToBlockMap(addedList.block.children);
-          const deletedListItems = listElToBlockMap(deletedList.block.children);
-
-          // eslint-disable-next-line no-use-before-define
-          const mergedList = blockDiff(deletedListItems, addedListItems, { isListCheck: true });
-          addedList.block.innerHTML = convertToHtmlList(mergedList, decisions);
-          addedList.type = SAME;
-        }
-      });
+      // eslint-disable-next-line no-use-before-define
+      const mergedList = blockDiff(deletedListItems, addedListItems, { isListCheck: true });
+      addedList.block.innerHTML = convertToHtmlList(mergedList, decisions);
+      addedList.type = SAME;
     });
     return result;
   }
