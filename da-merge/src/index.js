@@ -20,7 +20,8 @@ export {
 } from './merge/regional-diff.js';
 export {
   DA_METADATA_SELECTOR, REVIEW_KEYS, readMetadata, getRolloutBase, formatRolloutBase,
-  formatRolloutOrder, readRolloutOrder, isEmptyMain, withMetadataRow, withBaselineRow,
+  formatRolloutOrder, readRolloutOrder, readBaselineVersion, isEmptyMain, withMetadataRow,
+  withBaselineRow,
   countLocalBlocks, MAX_UNITS,
 } from './merge/smart-overwrite.js';
 export {
@@ -34,7 +35,7 @@ export { default as createParserAdapter } from './parser/parser-adapter.js';
 export { reviewHash } from './utils/block-hash.js';
 export {
   HASH_LENGTH, ACCEPTED_KEY, REJECTED_KEY, ROLLOUT_BASE_KEY, ROLLOUT_ORDER_KEY,
-  hashContent, getDiffHash,
+  ROLLOUT_BASE_VERSION_KEY, hashContent, getDiffHash,
 } from './utils/hashes.js';
 export { default as threeWayMerge } from './merge/smart-merge.js';
 export { default as getElementMetadata } from './utils/metadata.js';

@@ -12,7 +12,9 @@
 import getElementMetadata from '../utils/metadata.js';
 import { LOC_MARKERS, isSnapshotPath, removeLocTags } from './regional-diff.js';
 import { REASON } from '../utils/markup.js';
-import { ROLLOUT_BASE_KEY, ROLLOUT_ORDER_KEY, getDiffHash } from '../utils/hashes.js';
+import {
+  ROLLOUT_BASE_KEY, ROLLOUT_ORDER_KEY, ROLLOUT_BASE_VERSION_KEY, getDiffHash,
+} from '../utils/hashes.js';
 
 export const DA_METADATA_SELECTOR = 'body > .da-metadata';
 const EMPTY_TAGS = new Set(['DIV', 'P', 'BR']);
@@ -57,6 +59,15 @@ export const formatRolloutOrder = (path, hashes) => `${toBasePath(path)}|${getDi
 export const readRolloutOrder = (metadataEl) => getElementMetadata(metadataEl)[ROLLOUT_ORDER_KEY]
   ?.content.textContent.trim();
 
+export const normalizeBaselineVersion = (version) => (typeof version === 'string' && version.trim() ? version.trim() : null);
+
+export function readBaselineVersion(metadataEl, path) {
+  if (!metadataEl || !getRolloutBase(metadataEl, path)) return null;
+  const row = getElementMetadata(metadataEl)[ROLLOUT_BASE_VERSION_KEY];
+  const value = row?.content.textContent.trim();
+  return value || null;
+}
+
 export const isEmptyMain = (main) => !main.textContent.trim()
   && [...main.querySelectorAll('*')].every((el) => EMPTY_TAGS.has(el.nodeName) && !el.attributes.length);
 
@@ -65,7 +76,9 @@ export const REVIEW_KEYS = ['acceptedhashes', 'rejectedhashes'];
 const getRejected = (el) => (getElementMetadata(el).rejectedhashes?.text || '')
   .split(',').map((hash) => hash.trim()).filter(Boolean);
 
-export function withMetadataRow(doc, { key, value, dropKeys = [] }) {
+export function withMetadataRow(doc, {
+  key, value, dropKeys = [], extra = [],
+}) {
   const page = doc.cloneNode(true);
   let metadata = page.querySelector(DA_METADATA_SELECTOR);
   if (!metadata && value) {
@@ -84,16 +97,21 @@ export function withMetadataRow(doc, { key, value, dropKeys = [] }) {
   });
   firsts.forEach((el, name) => el.children[1].replaceWith(rows[name].content.cloneNode(true)));
   const spelled = rows[key]?.key ?? key;
-  const removed = [key, ...dropKeys];
+  const removed = [key, ...dropKeys, ...extra.map((row) => row.key)];
   [...metadata?.children || []]
     .filter((el) => removed.includes(keyOf(el)?.toLowerCase()))
     .forEach((el) => el.remove());
-  if (value) {
+  const append = (name, text) => {
     const row = page.createElement('div');
     row.append(page.createElement('div'), page.createElement('div'));
-    row.firstElementChild.textContent = spelled;
-    row.lastElementChild.textContent = value;
+    row.firstElementChild.textContent = name;
+    row.lastElementChild.textContent = text;
     metadata.append(row);
+  };
+  if (value) {
+    append(spelled, value);
+    extra.filter((row) => row.value)
+      .forEach((row) => append(rows[row.key]?.key ?? row.key, row.value));
   }
   if (!doc.sourceShape?.html && !doc.head?.childNodes.length) return page.body.outerHTML;
   const doctype = doc.sourceShape?.doctype ? '<!DOCTYPE html>\n' : '';
@@ -101,8 +119,15 @@ export function withMetadataRow(doc, { key, value, dropKeys = [] }) {
 }
 
 // A new sync point also drops the recorded upstream order, which only described the old one.
-export const withBaselineRow = (doc, value, { dropKeys = [] } = {}) => withMetadataRow(doc, {
-  key: ROLLOUT_BASE_KEY, value, dropKeys: [ROLLOUT_ORDER_KEY, ...dropKeys],
+export const withBaselineRow = (
+  doc,
+  value,
+  { dropKeys = [], version = null } = {},
+) => withMetadataRow(doc, {
+  key: ROLLOUT_BASE_KEY,
+  value,
+  dropKeys: [ROLLOUT_ORDER_KEY, ...dropKeys],
+  extra: [{ key: ROLLOUT_BASE_VERSION_KEY, value: normalizeBaselineVersion(version) }],
 });
 
 // Destination blocks with no matching upstream block (repeated blocks are matched one for one).
@@ -186,7 +211,8 @@ export default function createSmartOverwrite({ Node, regional }) {
   }
 
   async function smartRollout({
-    source, dest, path, site, config, baselineDoc = null, maxUnits = MAX_UNITS,
+    source, dest, path, site, config, baselineDoc = null, loadBaselineDoc = null,
+    maxUnits = MAX_UNITS,
     snapshot = isSnapshotPath(path),
   }) {
     if (!dest) return copySource({ source, site, config });
@@ -205,7 +231,14 @@ export default function createSmartOverwrite({ Node, regional }) {
         return { ...merged, reordered: false, daMetadata };
       }
       const merged = await smartMerge({
-        base, source, dest, rejected: getRejected(metadataEl), site, config, baselineDoc,
+        base,
+        source,
+        dest,
+        rejected: getRejected(metadataEl),
+        site,
+        config,
+        baselineDoc,
+        loadBaselineDoc,
       });
       const orders = {
         reordered: merged.reordered,

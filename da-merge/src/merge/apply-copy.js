@@ -12,9 +12,12 @@
 import { LOC_MARKERS, isSnapshotPath, removeLocTags } from './regional-diff.js';
 import {
   DA_METADATA_SELECTOR, REVIEW_KEYS, MAX_UNITS, readMetadata, getRolloutBase, formatRolloutBase,
-  readRolloutOrder, isEmptyMain, withMetadataRow, withBaselineRow, countLocalBlocks, metadataKey,
+  readRolloutOrder, readBaselineVersion, normalizeBaselineVersion, isEmptyMain, withMetadataRow,
+  withBaselineRow, countLocalBlocks, metadataKey,
 } from './smart-overwrite.js';
-import { ROLLOUT_BASE_KEY, ROLLOUT_ORDER_KEY } from '../utils/hashes.js';
+import {
+  ROLLOUT_BASE_KEY, ROLLOUT_ORDER_KEY, ROLLOUT_BASE_VERSION_KEY,
+} from '../utils/hashes.js';
 import getElementMetadata from '../utils/metadata.js';
 import { BASE_TAG, REASON, diffSummary } from '../utils/markup.js';
 
@@ -42,6 +45,8 @@ export function toPageHtml(main, metadata = {}) {
       </body>
     `;
 }
+
+const escapeHtml = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 const mainHtml = (doc) => doc.querySelector('body > main')?.innerHTML ?? '';
 const collapsed = (html) => html.replace(/(<pre[\s>][\s\S]*?<\/pre>)|\s+/g, (match, pre) => pre ?? ' ');
@@ -214,17 +219,20 @@ export default function createApplyCopy({
   }
 
   async function overwrite({
-    source, path, recordBaseline, snapshot, labels, hashing, reason = null,
+    source, path, recordBaseline, snapshot, labels, hashing, version, reason = null,
   }) {
     const copy = source.cloneNode(true);
     removeLocTags(copy);
     const metadata = readMetadata(copy.querySelector(DA_METADATA_SELECTOR));
-    const dropped = snapshot ? REVIEW_KEYS : [...REVIEW_KEYS, ROLLOUT_BASE_KEY, ROLLOUT_ORDER_KEY];
+    const dropped = snapshot ? REVIEW_KEYS : [
+      ...REVIEW_KEYS, ROLLOUT_BASE_KEY, ROLLOUT_ORDER_KEY, ROLLOUT_BASE_VERSION_KEY,
+    ];
     dropped.forEach((key) => delete metadata[key]);
     let baseline = null;
     if (recordBaseline && !snapshot) {
       baseline = formatRolloutBase(path, await getBlockHashes({ doc: copy, ...hashing }));
       metadata[ROLLOUT_BASE_KEY] = baseline;
+      if (version) metadata[ROLLOUT_BASE_VERSION_KEY] = escapeHtml(version);
     }
     const html = toPageHtml(mainHtml(copy), withLabels(metadata, labels));
     const applied = (await getContentHashes({ doc: copy, ...hashing })).length;
@@ -234,7 +242,8 @@ export default function createApplyCopy({
   }
 
   async function merge({
-    source, target, path, recordBaseline, snapshot, labels, hashing, normalizeImages, reason, extra,
+    source, target, path, recordBaseline, snapshot, labels, hashing, normalizeImages, version,
+    reason, extra,
   }) {
     const hadMarkup = !!target.querySelector(LOC_MARKERS);
     const unmarked = target.cloneNode(true);
@@ -251,9 +260,9 @@ export default function createApplyCopy({
       ? !hadMarkup && collapsed(mainHtml(cleanSource)) === collapsed(mainHtml(unmarked))
       : cleanSource.body.outerHTML === unmarked.body.outerHTML;
     if (same) {
-      const current = readMetadata(metadataEl)[ROLLOUT_BASE_KEY];
-      const html = record && (baseline ?? undefined) !== current
-        ? withBaselineRow(target, baseline) : null;
+      const stale = baseline !== readMetadata(metadataEl)[ROLLOUT_BASE_KEY]
+        || version !== readBaselineVersion(metadataEl, path);
+      const html = record && stale ? withBaselineRow(target, baseline, { version }) : null;
       return finish({
         html, outcome: OUTCOME.unchanged, reason: fallback, baseline, extra,
       });
@@ -268,8 +277,10 @@ export default function createApplyCopy({
     const metadata = readMetadata(metadataEl);
     if (!snapshot) {
       delete metadata[ROLLOUT_ORDER_KEY];
+      delete metadata[ROLLOUT_BASE_VERSION_KEY];
       if (baseline) metadata[ROLLOUT_BASE_KEY] = baseline;
       else delete metadata[ROLLOUT_BASE_KEY];
+      if (baseline && version) metadata[ROLLOUT_BASE_VERSION_KEY] = escapeHtml(version);
     }
     const html = toPageHtml(diffed.innerHTML, withLabels(metadata, labels));
     return finish({
@@ -278,7 +289,8 @@ export default function createApplyCopy({
   }
 
   async function smartOverwrite({
-    source, target, path, snapshot, labels, hashing, baselineHtml, maxUnits, extra,
+    source, target, path, snapshot, labels, hashing, baselineHtml, loadBaselineHtml, version,
+    maxUnits, extra,
   }) {
     const cleanSource = source.cloneNode(true);
     removeLocTags(cleanSource);
@@ -286,9 +298,35 @@ export default function createApplyCopy({
     const destMetadata = readMetadata(metadataEl);
     const keptBase = destMetadata[ROLLOUT_BASE_KEY];
     const keptOrder = readRolloutOrder(metadataEl);
+    const keptVersion = readMetadata(metadataEl)[ROLLOUT_BASE_VERSION_KEY];
     const baselineDoc = baselineHtml ? toDoc(baselineHtml, 'baseline') : null;
+    let loadState = null;
+    const loadBaselineDoc = !baselineDoc && typeof loadBaselineHtml === 'function'
+      ? async () => {
+        let html;
+        try {
+          html = await loadBaselineHtml();
+        } catch {
+          loadState = 'failed';
+          return null;
+        }
+        if (typeof html !== 'string' || !html.trim()) {
+          loadState = 'missing';
+          return null;
+        }
+        loadState = 'loaded';
+        return toDoc(html, 'baseline');
+      }
+      : null;
     const result = await smartRollout({
-      source: cleanSource, dest: target, path, snapshot, ...hashing, baselineDoc, maxUnits,
+      source: cleanSource,
+      dest: target,
+      path,
+      snapshot,
+      ...hashing,
+      baselineDoc,
+      loadBaselineDoc,
+      maxUnits,
     });
     const newlyReordered = !!result.reordered && result.seenOrder !== keptOrder;
     const reportExtra = {
@@ -299,8 +337,15 @@ export default function createApplyCopy({
     };
     if (result.unchanged) {
       const value = result.reordered ? result.order : null;
-      const html = (value ?? undefined) === keptOrder
+      const ordered = (value ?? undefined) === keptOrder
         ? null : withMetadataRow(target, { key: ROLLOUT_ORDER_KEY, value });
+      const refresh = !snapshot && !!version && version !== readBaselineVersion(metadataEl, path);
+      let html = ordered;
+      if (refresh) {
+        html = withMetadataRow(ordered ? parse(ordered) : target, {
+          key: ROLLOUT_BASE_VERSION_KEY, value: version,
+        });
+      }
       return finish({
         html, outcome: OUTCOME.unchanged, baseline: keptBase ?? null, extra: reportExtra,
       });
@@ -310,6 +355,8 @@ export default function createApplyCopy({
     if (!snapshot) {
       baseline = formatRolloutBase(path, result.sourceHashes);
       metadata[ROLLOUT_BASE_KEY] = baseline;
+      if (version) metadata[ROLLOUT_BASE_VERSION_KEY] = escapeHtml(version);
+      else delete metadata[ROLLOUT_BASE_VERSION_KEY];
       if (result.reordered) metadata[ROLLOUT_ORDER_KEY] = result.order;
       else delete metadata[ROLLOUT_ORDER_KEY];
     } else if (target) {
@@ -317,6 +364,8 @@ export default function createApplyCopy({
       else delete metadata[ROLLOUT_BASE_KEY];
       if (keptOrder) metadata[ROLLOUT_ORDER_KEY] = destMetadata[ROLLOUT_ORDER_KEY];
       else delete metadata[ROLLOUT_ORDER_KEY];
+      if (keptVersion) metadata[ROLLOUT_BASE_VERSION_KEY] = keptVersion;
+      else delete metadata[ROLLOUT_BASE_VERSION_KEY];
     }
     const html = toPageHtml(result.html, withLabels(metadata, labels));
     const base = getRolloutBase(metadataEl, path) || [];
@@ -327,6 +376,7 @@ export default function createApplyCopy({
     let baselineContent = 'n/a';
     if (hasGroups && result.reason !== REASON.noBaseline) {
       baselineContent = parse(html).querySelector(BASE_TAG) ? 'embedded' : 'missing';
+      if (loadState === 'failed' || loadState === 'missing') baselineContent = loadState;
     }
     return finish({
       html,
@@ -341,7 +391,7 @@ export default function createApplyCopy({
   async function applyCopy({
     source, target = null, behavior = 'smart-overwrite', path, sourcePath, site, config,
     equivalentSites = [], recordBaseline = false, labels = {}, baselineHtml = null,
-    normalizeImages, maxUnits = MAX_UNITS,
+    loadBaselineHtml = null, baselineVersion = null, normalizeImages, maxUnits = MAX_UNITS,
   }) {
     if (!BEHAVIORS.includes(behavior)) throw new TypeError(`Unknown behavior: ${behavior}`);
     if (typeof source !== 'string' || !path) throw new TypeError('applyCopy requires source HTML and a path');
@@ -374,11 +424,12 @@ export default function createApplyCopy({
       labels,
       hashing,
       normalizeImages,
+      version: normalizeBaselineVersion(baselineVersion),
     };
     let result;
     if (behavior === 'smart-overwrite') {
       result = await smartOverwrite({
-        ...options, baselineHtml, maxUnits, extra,
+        ...options, baselineHtml, loadBaselineHtml, maxUnits, extra,
       });
     } else if (behavior === 'create-only' && targetDoc) {
       result = finish({ html: null, outcome: OUTCOME.skipped, reason: 'exists' });
@@ -393,6 +444,7 @@ export default function createApplyCopy({
 
   async function markInSync({
     source, target, path, site, config, equivalentSites = [], dryRun = false,
+    baselineVersion = null,
   }) {
     if (!path.toLowerCase().endsWith('.html')) return { sync: 'sheet' };
     if (isSnapshotPath(path)) return { sync: 'snapshot' };
@@ -416,8 +468,14 @@ export default function createApplyCopy({
       return { sync: 'to-mark', differences };
     }
     const baseline = formatRolloutBase(path, await getBlockHashes({ doc: sourceDoc, ...hashing }));
-    return { sync: 'marked', baseline, html: withBaselineRow(targetDoc, baseline) };
+    const html = withBaselineRow(targetDoc, baseline, { version: baselineVersion });
+    return { sync: 'marked', baseline, html };
   }
 
-  return { applyCopy, markInSync };
+  const readVersion = (html, path) => readBaselineVersion(
+    typeof html === 'string' ? parse(html)?.querySelector(DA_METADATA_SELECTOR) : null,
+    path,
+  );
+
+  return { applyCopy, markInSync, readBaselineVersion: readVersion };
 }

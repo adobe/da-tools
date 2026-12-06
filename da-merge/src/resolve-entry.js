@@ -17,7 +17,8 @@ export {
   ADDED_TAG, DELETED_TAG, BASE_TAG, LOC_MARKERS, SIDE, KIND, REASON, diffSummary,
 } from './utils/markup.js';
 export {
-  HASH_LENGTH, ACCEPTED_KEY, REJECTED_KEY, hashContent, getDiffHash,
+  HASH_LENGTH, ACCEPTED_KEY, REJECTED_KEY, ROLLOUT_BASE_KEY, ROLLOUT_ORDER_KEY,
+  ROLLOUT_BASE_VERSION_KEY, hashContent, getDiffHash,
 } from './utils/hashes.js';
 export { reviewHash, hashBlock, shortHash, normalizeLinks } from './utils/block-hash.js';
 export { default as getElementMetadata } from './utils/metadata.js';

@@ -77,6 +77,8 @@ if (html) await save(path, html);
 | `sourcePath` | none | The source path, to detect a copy from a snapshot |
 | `labels` | `{}` | `{ local, upstream }`: review tab labels |
 | `baselineHtml` | `null` | `smart-overwrite`: the page as of the last copy, to show what each conflict was |
+| `loadBaselineHtml` | `null` | `async () => string \| null`: loads that page only when needed. See [Baseline content](#baseline-content). `baselineHtml` wins when both are given. |
+| `baselineVersion` | `null` | Opaque id of the saved source version to store with the baseline. See [Baseline content](#baseline-content). |
 | `normalizeImages` | none | Connector hook `(sourceDoc, targetDoc)` |
 
 `html` is the full page to save, or `null` when there is nothing to save.
@@ -88,15 +90,15 @@ if (html) await save(path, html);
 | `merge` | Marks every difference for review (2-way). |
 | `smart-overwrite` | Compares the source and the target with the baseline (3-way). It applies changes made on one side only, and marks only conflicts. Groups that are still open stay as they are. In a list with open items, the other items are merged one by one. |
 
-`report` holds `outcome` (`written`, `unchanged`, `skipped`, `needs-review`), the fallback `reason`, `counts` (`applied`, `keptLocal`, `needsReview`), the conflict `groups`, `skipped` (conflicts left as the page has them), `removedUpstream` (source deletions of units the page edited), `contentChanged`, and `legacyHashes` (stored hashes matched from before canonicalizing).
+`report` holds `outcome` (`written`, `unchanged`, `skipped`, `needs-review`), the fallback `reason`, `counts` (`applied`, `keptLocal`, `needsReview`), the conflict `groups`, `skipped` (conflicts left as the page has them), `removedUpstream` (source deletions of units the page edited), `contentChanged`, and `legacyHashes` (stored hashes matched from before canonicalizing), and `baselineContent` (`n/a`, `embedded`, `missing`, or `failed`: whether the conflict groups got their `<da-diff-base>`).
 
 `outcome` is `needs-review` whenever the page has open groups after the copy, even when `html` is `null`. Use `html === null` to tell that nothing was written. `counts.needsReview` counts the open groups on the page to save, or on the target when `html` is `null`. `contentChanged` is `true` when `html` changes the page content, not only its metadata.
 
-Before it compares, the engine checks that canonicalizing keeps each page's content. It compares the text, the `da-metadata` values by key, and the number of `img`, `video`, and `a[href]` elements, outside `header` and `footer`. If they differ, `applyCopy` and `markInSync` throw an error with `code` `canonicalize-loss` (`CANONICALIZE_LOSS`), and nothing is written. The error's `side` names the page: `source`, `target`, or `baseline` (the `baselineHtml` page). Opening and saving the page in the editor makes it canonical.
+Before it compares, the engine checks that canonicalizing keeps each page's content. It compares the text, the `da-metadata` values by key, and the number of `img`, `video`, and `a[href]` elements, outside `header` and `footer`. If they differ, `applyCopy` and `markInSync` throw an error with `code` `canonicalize-loss` (`CANONICALIZE_LOSS`), and nothing is written. The error's `side` names the page: `source`, `target`, or `baseline` (the `baselineHtml` page, or the page `loadBaselineHtml` returned). Opening and saving the page in the editor makes it canonical.
 
-Metadata keys are read without regard to case. When the engine rewrites the `da-metadata` rows, each existing row keeps its key as written (for example `rejectedHashes`). Rows the engine adds use its own spelling (`rolloutbase`, `rolloutorder`, `diff-label-local`, `diff-label-upstream`). Rows whose keys differ only by case are merged into the first one, with their values joined by commas.
+Metadata keys are read without regard to case. When the engine rewrites the `da-metadata` rows, each existing row keeps its key as written (for example `rejectedHashes`). Rows the engine adds use its own spelling (`rolloutbase`, `rolloutbaseversion`, `rolloutorder`, `diff-label-local`, `diff-label-upstream`). Rows whose keys differ only by case are merged into the first one, with their values joined by commas.
 
-`merge` treats a target with an empty `main` as missing and writes the source. A `merge` or `overwrite` without `recordBaseline` removes the target's baseline. When `path` or `sourcePath` contains `/.snapshots/`, the baseline rows (`rolloutbase`, `rolloutorder`) stay instead, and no new baseline is recorded. `overwrite` keeps the source's rows. `merge` keeps the target's rows. `smart-overwrite` does not merge against the baseline. It reviews every difference with reason `no-baseline`, and keeps the target's rows, or the source's rows when there is no target.
+`merge` treats a target with an empty `main` as missing and writes the source. A `merge` or `overwrite` without `recordBaseline` removes the target's baseline. When `path` or `sourcePath` contains `/.snapshots/`, the baseline rows (`rolloutbase`, `rolloutbaseversion`, `rolloutorder`) stay instead, and no new baseline is recorded. `overwrite` keeps the source's rows. `merge` keeps the target's rows. `smart-overwrite` does not merge against the baseline. It reviews every difference with reason `no-baseline`, and keeps the target's rows, or the source's rows when there is no target.
 
 `smart-overwrite` falls back to a merge with a reason: `no-baseline` (no baseline yet) or `page-too-large` (more than `MAX_UNITS` units on one side).
 
@@ -118,7 +120,7 @@ Each conflict group has an id. Every marked unit says which side it is from.
 | `data-diff-kind` | `changed` (both sides), `added` (one side), `removed` (local side only: the source removed these units) |
 | `data-diff-reason` | on the first source unit of a group, or on the first local unit when the group has no source side: `differs`, `both-changed`, `no-baseline`, `page-too-large`, `reviewing-open-markup` |
 
-`<da-diff-base>` is written only when `baselineHtml` is given. The editors must run a `@adobe/da-parser` that keeps this markup, or their first save drops it.
+`<da-diff-base>` is written only when the baseline page is given, through `baselineHtml` or `loadBaselineHtml`. The editors must run a `@adobe/da-parser` that keeps this markup, or their first save drops it.
 
 ## Resolve a review
 
@@ -189,11 +191,38 @@ Rejected hashes never remove the page's own units.
 
 | Method | Does |
 |---|---|
-| `markInSync({ source, target, path, site, config, equivalentSites, dryRun })` | Records the current source as the baseline of a target. Returns `sync` and the page to save. |
+| `markInSync({ source, target, path, site, config, equivalentSites, dryRun, baselineVersion })` | Records the current source as the baseline of a target, with the optional version id. Returns `sync` and the page to save. |
+| `readBaselineVersion(html, path)` | The stored version id of a page, or `null`. See [Baseline content](#baseline-content). |
 | `diffSummary(html)` | Groups and counts from a page's markup, without the editor |
 | `parse(html)` | Parses a full HTML document or a body-only DA page |
 
 The lower-level functions (`regionalDiff`, `smartMerge`, `smartRollout`, `getBlockHashes`, …) and helpers such as `removeLocTags` and `LOC_MARKERS` are exported too. They work on parsed documents and do not canonicalize.
+
+## Baseline content
+
+The baseline in `rolloutbase` holds block hashes only. To show what a conflict was ("Last rollout"), the engine needs the source page as of the last copy. It has no I/O and does not know where a backend keeps it. The caller saves a version of the source page at each copy, and the engine stores that version's id in the target's `rolloutbaseversion` row, in the same save as the page and `rolloutbase`. The next copy loads the old content through that id.
+
+The id is an opaque string: the engine trims it and does not parse it. Legacy DA and Helix 6 use different ids, such as a UUID tail or a ULID. The version is a saved copy of the source as of the copy.
+
+### Caller protocol
+
+For each target page, when you record a baseline:
+
+1. Read the target and call `merge.readBaselineVersion(target, path)`. This is the previous id, or `null`.
+2. Get an id for the current source content. Reuse the newest saved source version when its content equals the current source. Otherwise create a new version. Never create one when an equal one exists.
+3. Call `applyCopy({ ..., recordBaseline: true, baselineVersion: newId, loadBaselineHtml: () => readVersion(previousId) })`, and save `html`. `loadBaselineHtml` is called at most once, and only when the merge marks a conflict. `baselineHtml` takes precedence when you already have the content.
+4. If the previous version can't be read (no id, a rejected promise, or no content), `loadBaselineHtml` can reject or return `null`. The copy still succeeds, the conflict groups have no `<da-diff-base>`, and `report.baselineContent` is `missing` or `failed`. The review cards fall back to labels only.
+
+`markInSync` takes `baselineVersion` the same way.
+
+### Row rules
+
+- `readBaselineVersion` returns `null` when the row is missing or empty, and when `rolloutbase` is missing, malformed, or for another path. An id means something only next to a valid baseline.
+- Whenever the engine records a baseline (`smart-overwrite` that writes, `merge` or `overwrite` with `recordBaseline`, `markInSync`), it sets the row to the given id and removes it when none is given. A baseline never keeps an older version's id.
+- The row is removed whenever `rolloutbase` is removed or replaced: `merge` or `overwrite` without `recordBaseline`, and `overwrite` of a source that carries the row.
+- When `smart-overwrite` finds nothing new from the source, the baseline stays. A given `baselineVersion` is then stored only when it differs from the stored id. Without one, the stored id stays.
+- In a snapshot (`/.snapshots/` in `path` or `sourcePath`) the row follows `rolloutbase`: it stays as it is, and a given `baselineVersion` is ignored.
+- The row does not count as a content change. A copy whose only difference is the id still returns `html` to save, with `outcome` `unchanged` and `contentChanged` `false`.
 
 ## Smart-overwrite conflicts
 

@@ -757,7 +757,7 @@ export default function createRegionalDiff({ document }) {
   }
 
   async function smartMerge({
-    base, source, dest, rejected = [], site, config, baselineDoc = null,
+    base, source, dest, rejected = [], site, config, baselineDoc = null, loadBaselineDoc = null,
     reason = REASON.bothChanged, nextId = createGroupIds(dest),
   }) {
     const withReviewHash = rejected.length > 0;
@@ -767,7 +767,6 @@ export default function createRegionalDiff({ document }) {
     const sourceBlocks = await getHashedBlocks(kept, { site, config, withReviewHash });
     const destBlocks = await getHashedBlocks(dest, { site, config });
     const rejectedBlocks = sourceBlocks.filter(isRejectedBlock(rejected));
-    const baselineBlocks = baselineDoc && await getHashedBlocks(baselineDoc, { site, config });
     const {
       blocks, skipped, review, removedUpstream, reordered, swaps, swapsAsBase, baseline,
     } = threeWayMerge({
@@ -778,6 +777,11 @@ export default function createRegionalDiff({ document }) {
       fixed: new Set(destBlocks.filter(({ block }) => block.fixed).map(({ hash }) => hash)),
       mergeList: (lists) => mergeList({ ...lists, rejected }),
     });
+    let loaded = baselineDoc;
+    if (!loaded && loadBaselineDoc && blocks.some((entry) => entry.mark)) {
+      loaded = await loadBaselineDoc();
+    }
+    const baselineBlocks = loaded && await getHashedBlocks(loaded, { site, config });
     return {
       html: buildHtmlFromBlocks(blocks, {
         nextId, reason, baseline: baselineBlocks && { base, baselineBlocks },
