@@ -78,11 +78,14 @@ function contentOf(doc) {
   const metadata = new Map();
   [...body.children].filter((el) => el.classList.contains('da-metadata')).forEach((el) => {
     [...el.children].forEach(({ children: [key, value] }) => {
-      metadata.set(textOf(key), textOf(value));
+      const name = textOf(key);
+      metadata.set(name, [...(metadata.get(name) || []), textOf(value)]);
     });
     el.remove();
   });
-  const rows = [...metadata].sort(([one], [other]) => one.localeCompare(other));
+  const rows = [...metadata]
+    .map(([name, values]) => [name, [...new Set(values)].sort()])
+    .sort(([one], [other]) => one.localeCompare(other));
   return JSON.stringify([textOf(body), counts, rows]);
 }
 

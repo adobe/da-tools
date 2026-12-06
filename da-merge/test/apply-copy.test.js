@@ -527,6 +527,48 @@ describe('applyCopy', () => {
       expect(error?.code).to.equal('canonicalize-loss');
     });
 
+    describe('duplicate metadata keys', () => {
+      const row = (key, value) => `<div><div>${key}</div><div>${value}</div></div>`;
+      const withRows = (...values) => page('<div><p>A</p></div>').replace(
+        '<footer>',
+        `<div class="da-metadata">${values.map((value) => row('label', value)).join('')}</div><footer>`,
+      );
+      const sides = {
+        source: (html) => ({ source: html, target: page('<div><p>A</p></div>') }),
+        target: (html) => ({ source: page('<div><p>A</p></div>'), target: html }),
+        baseline: (html) => ({
+          source: page('<div><p>B</p></div>'),
+          target: page('<div><p>A</p></div>'),
+          baselineHtml: html,
+        }),
+      };
+
+      Object.entries(sides).forEach(([side, options]) => {
+        it(`throws when the ${side} loses an earlier duplicate value`, async () => {
+          const error = await errorOf(copy({
+            ...options(withRows('one', 'two')), behavior: 'smart-overwrite',
+          }));
+          expect(error?.code).to.equal('canonicalize-loss');
+          expect(error.side).to.equal(side);
+        });
+
+        it(`does not throw when the ${side} duplicates are identical`, async () => {
+          const result = await copy({
+            ...options(withRows('one', 'one')), behavior: 'smart-overwrite',
+          });
+          expect(result.report).to.be.an('object');
+        });
+      });
+
+      it('throws for markInSync when the target loses an earlier duplicate value', async () => {
+        const error = await errorOf(mergeEngine.markInSync({
+          source: page('<div><p>A</p></div>'), target: withRows('one', 'two'), path: PATH, site, config,
+        }));
+        expect(error?.code).to.equal('canonicalize-loss');
+        expect(error.side).to.equal('target');
+      });
+    });
+
     it('refuses to mark a page in sync when canonicalizing loses content', async () => {
       const target = page('<div><p>A local</p></div>');
       const error = await errorOf(engine((html) => html.replace('A local', '')).markInSync({
