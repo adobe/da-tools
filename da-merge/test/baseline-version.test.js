@@ -476,19 +476,45 @@ describe('baseline version', () => {
       expect(result.html).to.not.include('da-diff-base');
     });
 
-    it('throws canonicalize-loss for a lazily loaded page that loses content', async () => {
+    it('falls back to labels when a lazily loaded page loses content', async () => {
       const engine = new MergeEngine(dom, { canonicalize: (html) => html.replace('Lost', '') });
       const { html } = await conflictTarget();
-      const error = await engine.applyCopy({
+      const result = await engine.applyCopy({
         path: PATH,
         site,
         config,
         source: page(CONFLICT_MAIN),
         target: html,
         loadBaselineHtml: async () => page('<div><p>Lost</p></div>'),
+      });
+      expect(result.report.outcome).to.equal('needs-review');
+      expect(result.report.baselineContent).to.equal('failed');
+      expect(result.html).to.not.include('da-diff-base');
+    });
+
+    it('falls back to labels when an eager baselineHtml page loses content', async () => {
+      const engine = new MergeEngine(dom, { canonicalize: (html) => html.replace('Lost', '') });
+      const { html } = await conflictTarget();
+      const result = await engine.applyCopy({
+        path: PATH,
+        site,
+        config,
+        source: page(CONFLICT_MAIN),
+        target: html,
+        baselineHtml: page('<div><p>Lost</p></div>'),
+      });
+      expect(result.report.outcome).to.equal('needs-review');
+      expect(result.report.baselineContent).to.equal('failed');
+      expect(result.html).to.not.include('da-diff-base');
+    });
+
+    it('still throws canonicalize-loss for a target that loses content', async () => {
+      const engine = new MergeEngine(dom, { canonicalize: (html) => html.replace('Lost', '') });
+      const error = await engine.applyCopy({
+        path: PATH, site, config, source: page(CONFLICT_MAIN), target: page('<div><p>Lost</p></div>'),
       }).then(() => null, (e) => e);
       expect(error?.code).to.equal('canonicalize-loss');
-      expect(error.side).to.equal('baseline');
+      expect(error.side).to.equal('target');
     });
   });
 });

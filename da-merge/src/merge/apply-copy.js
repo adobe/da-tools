@@ -307,9 +307,17 @@ export default function createApplyCopy({
     const keptBase = destMetadata[ROLLOUT_BASE_KEY];
     const keptOrder = readRolloutOrder(metadataEl);
     const keptVersion = readMetadata(metadataEl)[ROLLOUT_BASE_VERSION_KEY];
-    const baselineDoc = baselineHtml ? toDoc(baselineHtml, 'baseline') : null;
     let loadState = null;
-    const loadBaselineDoc = !baselineDoc && typeof loadBaselineHtml === 'function'
+    const toBaselineDoc = (html) => {
+      try {
+        return toDoc(html, 'baseline');
+      } catch {
+        loadState = 'failed';
+        return null;
+      }
+    };
+    const baselineDoc = baselineHtml ? toBaselineDoc(baselineHtml) : null;
+    const loadBaselineDoc = !baselineHtml && typeof loadBaselineHtml === 'function'
       ? async () => {
         let html;
         try {
@@ -323,7 +331,7 @@ export default function createApplyCopy({
           return null;
         }
         loadState = 'loaded';
-        return toDoc(html, 'baseline');
+        return toBaselineDoc(html);
       }
       : null;
     const result = await smartRollout({

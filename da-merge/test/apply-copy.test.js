@@ -544,7 +544,15 @@ describe('applyCopy', () => {
       };
 
       Object.entries(sides).forEach(([side, options]) => {
-        it(`throws when the ${side} loses an earlier duplicate value`, async () => {
+        const throwing = side !== 'baseline';
+        it(`${throwing ? 'throws' : 'does not throw'} when the ${side} loses an earlier duplicate value`, async () => {
+          if (!throwing) {
+            const result = await copy({
+              ...options(withRows('one', 'two')), behavior: 'smart-overwrite',
+            });
+            expect(result.report).to.be.an('object');
+            return;
+          }
           const error = await errorOf(copy({
             ...options(withRows('one', 'two')), behavior: 'smart-overwrite',
           }));
