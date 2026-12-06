@@ -554,7 +554,9 @@ export default function createRegionalDiff({ document }) {
   }
 
   // Hashes (and merge's reviewHash) come from a link-normalized copy.
-  async function getHashedBlocks(doc, { site, config, withReviewHash = false }) {
+  async function getHashedBlocks(doc, {
+    site, config, withReviewHash = false, legacyPre = false,
+  }) {
     const options = { smart: true };
     const normalized = await normalizeLinks(doc.cloneNode(true), site, getEquivalentSites(config));
     const hashed = getSmartBlockMap(normalized);
@@ -564,7 +566,7 @@ export default function createRegionalDiff({ document }) {
       list: getListUnits(block, hashed[idx].block),
       ...(block.fixed ? { local: localHashes(hashed[idx].block) } : {}),
       ...(withReviewHash && isReviewUnit(block)
-        ? { reviewHash: reviewHash(hashed[idx].block) } : {}),
+        ? { reviewHash: reviewHash(hashed[idx].block, { legacyPre }) } : {}),
     }));
   }
 
@@ -609,6 +611,28 @@ export default function createRegionalDiff({ document }) {
   async function getReviewHashes({ doc, site, config }) {
     const blocks = await getHashedBlocks(doc, { site, config, withReviewHash: true });
     return blocks.map((entry) => entry.reviewHash ?? null);
+  }
+
+  const TOP_ITEMS = 'main > div > ul > li, main > div > ol > li';
+
+  async function getLegacyReviewHashes({ doc, site, config }) {
+    const pairs = new Map();
+    const add = (previous, current) => {
+      if (previous === current) return;
+      if (!pairs.has(previous)) pairs.set(previous, new Set());
+      pairs.get(previous).add(current);
+    };
+    const options = { site, config, withReviewHash: true };
+    const current = await getHashedBlocks(doc, options);
+    const previous = await getHashedBlocks(doc, { ...options, legacyPre: true });
+    current.forEach((entry, idx) => {
+      if (entry.reviewHash) add(previous[idx].reviewHash, entry.reviewHash);
+    });
+    const hashing = { site, config };
+    [...doc.querySelectorAll(TOP_ITEMS)].forEach((li) => {
+      add(reviewHash(li, { ...hashing, legacyPre: true }), reviewHash(li, hashing));
+    });
+    return pairs;
   }
 
   const partHtml = (part) => (Array.isArray(part) ? getGroupInnerHtml(part) : part.outerHTML);
@@ -732,8 +756,6 @@ export default function createRegionalDiff({ document }) {
    *   reordered: Boolean, swaps: String[], swapsAsBase: String[], sourceHashes: String[] }>}
    *   sourceHashes is the next baseline. Other fields: see threeWayMerge.
    */
-  const TOP_ITEMS = 'main > div > ul > li, main > div > ol > li';
-
   // Rejected items leave source lists that changed since the baseline, unless the page has them.
   async function withoutRejectedItems({
     source, dest, base, rejected, site, config,
@@ -837,6 +859,7 @@ export default function createRegionalDiff({ document }) {
     getBlockHashes,
     getContentHashes,
     getReviewHashes,
+    getLegacyReviewHashes,
     smartMerge,
     regionalDiff,
   };

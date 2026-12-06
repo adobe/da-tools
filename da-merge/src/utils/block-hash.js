@@ -156,11 +156,11 @@ export const isNotEmptyParagraphEl = (el) => !(el.nodeName === 'P' && !el.childN
 const preText = (el) => (el.matches?.('pre') ? [el] : [...(el.querySelectorAll?.('pre') || [])])
   .map((pre) => pre.textContent).join('\u0000');
 
-export function hashBlock(block, { smart = false } = {}) {
+export function hashBlock(block, { smart = false, legacyPre = false } = {}) {
   const toHashString = (el) => {
     const normalized = normalizeHTMLFromElement(el);
     if (el.isSection) return smart ? `${normalized}${el.openTag}` : normalized;
-    const pre = preText(el);
+    const pre = !smart && legacyPre ? '' : preText(el);
     return pre ? `${normalized}${pre}` : normalized;
   };
   const stringToHash = Array.isArray(block)
@@ -179,10 +179,11 @@ export const dropDiffAttrs = (el) => [...el.attributes]
  * The hash a merge review records for a unit (a block, a list item, or a block group), as the
  * next copy reads it: links normalized, diff markup attributes dropped.
  * @param {Element | Element[]} unit
- * @param {{ site?: String, config?: Object }} [options]
+ * @param {{ site?: String, config?: Object, legacyPre?: Boolean }} [options] `legacyPre` hashes
+ *   the way editors did before `pre` text counted, to migrate stored decisions.
  * @returns {String}
  */
-export function reviewHash(unit, { site, config } = {}) {
+export function reviewHash(unit, { site, config, legacyPre = false } = {}) {
   const sites = getEquivalentSites(config);
   const clean = (el) => {
     if (el.isSection) return el;
@@ -193,5 +194,5 @@ export function reviewHash(unit, { site, config } = {}) {
     return box.firstElementChild;
   };
   const units = Array.isArray(unit) ? unit.filter(isNotEmptyParagraphEl).map(clean) : clean(unit);
-  return shortHash(hashBlock(units));
+  return shortHash(hashBlock(units, { legacyPre }));
 }

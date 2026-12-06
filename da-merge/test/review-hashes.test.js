@@ -211,3 +211,108 @@ describe('review hashes of <pre> blocks', () => {
     expect(groupHash(page(grouped('    ')))).to.not.equal(groupHash(page(grouped('        '))));
   });
 });
+
+describe('stored review hashes from before <pre> whitespace counted', () => {
+  const pre = (indent) => `<pre><code>if ready:\n${indent}finish()</code></pre>`;
+  const preEl = (html) => canonicalMain(page(html)).querySelector('pre');
+  const OLD = '1523c09c9f47';
+  const legacyHash = (el) => reviewHash(el, { legacyPre: true });
+  const rejectedOf = (html) => mergeEngine.parse(html)
+    .querySelector('.da-metadata')?.textContent ?? '';
+
+  it('reproduces the hash older editors stored', () => {
+    expect(legacyHash(preEl(pre('    ')))).to.equal(OLD);
+    expect(reviewHash(preEl(pre('    ')))).to.not.equal(OLD);
+  });
+
+  it('migrates a rejected <pre> block and does not offer it again', async () => {
+    const source = page(`<p>Intro</p>${pre('    ')}`);
+    const target = page('<p>Intro</p>', { rejectedHashes: OLD });
+    const result = await copy({ source, target, behavior: 'merge', recordBaseline: false });
+    expect(result.report.legacyHashes).to.equal(1);
+    expect(markersOf(result.html)).to.have.length(0);
+    expect(textOf(result.html)).to.not.include('finish()');
+    expect(rejectedOf(result.html)).to.include(reviewHash(preEl(pre('    '))));
+    expect(rejectedOf(result.html)).to.not.include(OLD);
+  });
+
+  it('keeps an accepted <pre> block accepted', async () => {
+    const source = page('<p>Intro</p>');
+    const local = `<p>Intro</p>${pre('    ')}`;
+    const offered = await copy({
+      source, target: page(local), behavior: 'merge', recordBaseline: false,
+    });
+    expect(markersOf(offered.html)).to.have.length.greaterThan(0);
+    const result = await copy({
+      source,
+      target: page(local, { acceptedHashes: OLD }),
+      behavior: 'merge',
+      recordBaseline: false,
+    });
+    expect(result.report.legacyHashes).to.equal(1);
+    expect(markersOf(result.html)).to.have.length(0);
+    expect(textOf(result.html)).to.include('finish()');
+  });
+
+  it('treats a <pre> that differs only in whitespace as a different unit', async () => {
+    const source = page(`<p>Intro</p>${pre('        ')}`);
+    const target = page('<p>Intro</p>', { rejectedHashes: OLD });
+    const result = await copy({ source, target, behavior: 'merge', recordBaseline: false });
+    expect(result.report.legacyHashes).to.equal(1);
+    expect(markersOf(result.html)).to.have.length(0);
+    const other = await copy({
+      source: page(`<p>Intro</p>${pre('    ')}${pre('        ')}`),
+      target,
+      behavior: 'merge',
+      recordBaseline: false,
+    });
+    expect(other.report.legacyHashes).to.equal(0);
+    expect(rejectedOf(other.html)).to.include(OLD);
+    expect(markersOf(other.html)).to.have.length.greaterThan(0);
+  });
+
+  it('leaves an ambiguous legacy hash alone', async () => {
+    const source = page(`<p>Intro</p>${pre('    ')}`);
+    const target = page(`<p>Intro</p>${pre('        ')}`, { rejectedHashes: OLD });
+    const result = await copy({ source, target, behavior: 'merge', recordBaseline: false });
+    expect(result.report.legacyHashes).to.equal(0);
+    expect(rejectedOf(result.html)).to.include(OLD);
+  });
+
+  it('migrates once and stays stable on the next copy', async () => {
+    const source = page(`<p>Intro</p>${pre('    ')}`);
+    const target = page('<p>Intro</p>', { rejectedHashes: OLD });
+    const first = await copy({ source, target, behavior: 'merge', recordBaseline: false });
+    const second = await copy({
+      source, target: first.html, behavior: 'merge', recordBaseline: false,
+    });
+    expect(second.report.legacyHashes).to.equal(0);
+    expect(markersOf(second.html)).to.have.length(0);
+    expect(textOf(second.html)).to.not.include('finish()');
+  });
+
+  it('migrates a rejected <pre> inside a list item', async () => {
+    const items = (indent) => `<p>Intro</p><ul><li>One</li><li>Two</li><li>${pre(indent)}</li></ul>`;
+    const source = page(items('    '));
+    const item = [...canonicalMain(source).querySelectorAll('li')].pop();
+    const target = page('<p>Intro</p><ul><li>One</li><li>Two</li></ul>', {
+      rejectedHashes: legacyHash(item),
+    });
+    const result = await copy({ source, target, behavior: 'merge', recordBaseline: false });
+    expect(result.report.legacyHashes).to.equal(1);
+    expect(markersOf(result.html)).to.have.length(0);
+    expect(textOf(result.html)).to.not.include('finish()');
+  });
+
+  it('keeps the stored baseline of a page with <pre>: merge hashes did not change', async () => {
+    const main = `<p>A</p>${pre('    ')}`;
+    const stored = { rolloutbase: formatRolloutBase(PATH, await baseOf(page(main))) };
+    const result = await copy({
+      source: page(`<p>A2</p>${pre('    ')}`),
+      target: page(main, stored),
+      behavior: 'smart-overwrite',
+    });
+    expect(result.report.reason).to.not.equal('no-baseline');
+    expect(textOf(result.html)).to.include('A2');
+  });
+});

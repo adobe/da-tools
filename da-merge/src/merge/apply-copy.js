@@ -102,7 +102,7 @@ export default function createApplyCopy({
   parse, canonicalize, regional, smart,
 }) {
   const {
-    regionalDiff, getBlockHashes, getContentHashes, getReviewHashes,
+    regionalDiff, getBlockHashes, getContentHashes, getReviewHashes, getLegacyReviewHashes,
   } = regional;
   const { getSectionedMain, smartRollout } = smart;
 
@@ -132,14 +132,25 @@ export default function createApplyCopy({
       const rawHashes = await getHashes({ doc: raw, ...hashing });
       return { known: new Set(canonicalHashes), legacy: legacyMap(rawHashes, canonicalHashes) };
     };
-    return { block: await pair(getBlockHashes), review: await pair(getReviewHashes) };
+    const previous = await getLegacyReviewHashes({ doc: canonical, ...hashing });
+    return {
+      block: await pair(getBlockHashes),
+      review: { ...(await pair(getReviewHashes)), previous },
+    };
   }
+
+  const previousAlgorithm = (hashSets, hash) => {
+    const found = new Set(hashSets.flatMap((set) => [...(set.review.previous.get(hash) || [])]));
+    return found.size === 1 ? [...found][0] : null;
+  };
 
   async function remapStoredHashes({ docs, target, path, hashing }) {
     const hashSets = await Promise.all(docs.map((doc) => hashPairs(doc, hashing)));
     const lookup = (kind, hash) => {
       if (hashSets.some((set) => set[kind].known.has(hash))) return null;
-      return hashSets.map((set) => set[kind].legacy.get(hash)).find(Boolean);
+      const found = hashSets.map((set) => set[kind].legacy.get(hash)).find(Boolean);
+      if (found || kind !== 'review') return found;
+      return previousAlgorithm(hashSets, hash);
     };
     let remapped = 0;
     const remap = (kind) => (hash) => {
