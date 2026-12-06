@@ -141,7 +141,8 @@ export default function createApplyCopy({
 
   const previousAlgorithm = (hashSets, hash) => {
     const found = new Set(hashSets.flatMap((set) => [...(set.review.previous.get(hash) || [])]));
-    return found.size === 1 ? [...found][0] : null;
+    const [only] = found;
+    return found.size === 1 && only !== hash ? only : null;
   };
 
   async function remapStoredHashes({ docs, target, path, hashing }) {

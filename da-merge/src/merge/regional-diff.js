@@ -618,7 +618,6 @@ export default function createRegionalDiff({ document }) {
   async function getLegacyReviewHashes({ doc, site, config }) {
     const pairs = new Map();
     const add = (previous, current) => {
-      if (previous === current) return;
       if (!pairs.has(previous)) pairs.set(previous, new Set());
       pairs.get(previous).add(current);
     };
