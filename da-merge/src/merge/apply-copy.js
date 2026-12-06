@@ -265,7 +265,12 @@ export default function createApplyCopy({
     if (same) {
       const stale = baseline !== readMetadata(metadataEl)[ROLLOUT_BASE_KEY]
         || version !== readBaselineVersion(metadataEl, path);
-      const html = record && stale ? withBaselineRow(target, baseline, { version }) : null;
+      const stored = readMetadata(metadataEl);
+      const rowKeys = [ROLLOUT_BASE_KEY, ROLLOUT_ORDER_KEY, ROLLOUT_BASE_VERSION_KEY];
+      const dropped = !record && !snapshot && rowKeys.some((key) => key in stored);
+      let html = null;
+      if (record && stale) html = withBaselineRow(target, baseline, { version });
+      else if (dropped) html = withBaselineRow(target, null);
       return finish({
         html, outcome: OUTCOME.unchanged, reason: fallback, baseline, extra,
       });

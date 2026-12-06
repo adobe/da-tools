@@ -295,6 +295,52 @@ describe('baseline version', () => {
     });
   });
 
+  describe('identical content without recordBaseline', () => {
+    const stored = async () => ({
+      rolloutbase: await baseOf(BASE_MAIN), rolloutorder: '1,0,2', rolloutbaseversion: 'v1',
+    });
+    const keys = (html) => Object.keys(metadataOf(html));
+
+    it('drops the baseline rows on merge when the pages are identical', async () => {
+      const same = page(BASE_MAIN, await stored());
+      const result = await copy({ source: same, target: same, behavior: 'merge' });
+      expect(result.html).to.be.a('string');
+      expect(result.html).to.not.include('rolloutbase');
+      expect(result.html).to.not.include('rolloutorder');
+      expect(result.html).to.not.include('rolloutbaseversion');
+      expect(result.baseline).to.equal(null);
+      expect(result.report.outcome).to.equal('unchanged');
+      expect(result.report.contentChanged).to.equal(false);
+    });
+
+    it('keeps other metadata rows when it drops the baseline rows', async () => {
+      const same = page(BASE_MAIN, { ...await stored(), label: 'L' });
+      const result = await copy({ source: same, target: same, behavior: 'merge' });
+      expect(keys(result.html)).to.deep.equal(['label']);
+    });
+
+    it('drops the baseline rows on overwrite when the pages are identical', async () => {
+      const same = page(BASE_MAIN, await stored());
+      const result = await copy({ source: same, target: same, behavior: 'overwrite' });
+      expect(result.html).to.not.include('rolloutbase');
+      expect(result.html).to.not.include('rolloutorder');
+    });
+
+    it('does not save when there are no baseline rows to drop', async () => {
+      const same = page(BASE_MAIN, { label: 'L' });
+      const result = await copy({ source: same, target: same, behavior: 'merge' });
+      expect(result.html).to.equal(null);
+    });
+
+    it('keeps the rows for a snapshot', async () => {
+      const same = page(BASE_MAIN, await stored());
+      const result = await copy({
+        path: SNAPSHOT, source: same, target: same, behavior: 'merge',
+      });
+      expect(result.html).to.equal(null);
+    });
+  });
+
   describe('lazy baseline content', () => {
     const calls = () => {
       const state = { count: 0 };
