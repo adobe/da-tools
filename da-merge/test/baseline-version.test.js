@@ -379,6 +379,57 @@ describe('baseline version', () => {
       expect(result.report.baselineContent).to.equal('embedded');
     });
 
+    it('aligns the loaded page to a baseline kept in the old order after a move', async () => {
+      const first = await copy({ source: page(BASE_MAIN), target: page(BASE_MAIN), baselineVersion: 'v1' });
+      const localized = first.html.replace('<p>A</p>', '<p>A local</p>');
+      const moved = '<div><p>B</p><p>C</p><p>A</p></div>';
+      const second = await copy({ source: page(moved), target: localized, baselineVersion: 'v2' });
+      const result = await copy({
+        source: page('<div><p>B2</p><p>C</p><p>A</p></div>'),
+        target: second.html.replace('<p>B</p>', '<p>B local</p>'),
+        loadBaselineHtml: async () => page(moved),
+      });
+      expect(result.report.baselineContent).to.equal('embedded');
+      expect(result.html).to.match(/<da-diff-base[^>]*><p>B<\/p><\/da-diff-base>/);
+    });
+
+    it('aligns the loaded page to a baseline without a rejected insertion', async () => {
+      const withX = '<div><p>X</p><p>A</p><p>B</p><p>C</p></div>';
+      const doc = mergeEngine.parse(page(withX));
+      const [, rejected] = await mergeEngine.getReviewHashes({ doc, site, config });
+      const stored = {
+        rolloutbase: await baseOf(BASE_MAIN), rolloutbaseversion: 'v1', rejectedhashes: rejected,
+      };
+      const second = await copy({
+        source: page(withX), target: page(BASE_MAIN, stored), baselineVersion: 'v2',
+      });
+      expect(second.html).to.not.include('<p>X</p>');
+      expect(versionRow(second.html)).to.equal('v2');
+      const result = await copy({
+        source: page('<div><p>X</p><p>A</p><p>B2</p><p>C</p></div>'),
+        target: second.html.replace('<p>B</p>', '<p>B local</p>'),
+        loadBaselineHtml: async () => page(withX),
+      });
+      expect(result.report.baselineContent).to.equal('embedded');
+      expect(result.html).to.match(/<da-diff-base[^>]*><p>B<\/p><\/da-diff-base>/);
+    });
+
+    it('still gives no base for an unrelated page after a move', async () => {
+      const first = await copy({ source: page(BASE_MAIN), target: page(BASE_MAIN), baselineVersion: 'v1' });
+      const second = await copy({
+        source: page('<div><p>B</p><p>C</p><p>A</p></div>'),
+        target: first.html.replace('<p>A</p>', '<p>A local</p>'),
+        baselineVersion: 'v2',
+      });
+      const result = await copy({
+        source: page('<div><p>B2</p><p>C</p><p>A</p></div>'),
+        target: second.html.replace('<p>B</p>', '<p>B local</p>'),
+        loadBaselineHtml: async () => page('<div><p>Other</p><p>C</p><p>A</p></div>'),
+      });
+      expect(result.report.baselineContent).to.equal('missing');
+      expect(result.html).to.not.include('da-diff-base');
+    });
+
     it('throws canonicalize-loss for a lazily loaded page that loses content', async () => {
       const engine = new MergeEngine(dom, { canonicalize: (html) => html.replace('Lost', '') });
       const { html } = await conflictTarget();

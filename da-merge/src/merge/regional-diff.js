@@ -633,14 +633,20 @@ export default function createRegionalDiff({ document }) {
   const baseHtml = (id, blocks) => `<${BASE_TAG} data-mdast="ignore" data-diff-group="${id}">${
     blocks.map(partHtml).join('')}</${BASE_TAG}>`;
 
-  function getBaseContent(baseRange, { base, baselineBlocks }) {
-    if (!baselineBlocks) return null;
+  function alignBaseline(base, baselineBlocks) {
+    const pool = new Map();
+    baselineBlocks.forEach((entry) => {
+      pool.set(entry.hash, [...(pool.get(entry.hash) || []), entry]);
+    });
+    return base.map((hash) => pool.get(hash)?.shift() ?? null);
+  }
+
+  function getBaseContent(baseRange, { aligned }) {
+    if (!aligned) return null;
     const [start, end] = baseRange;
-    const hashes = base.slice(start, end);
-    const found = baselineBlocks.slice(start, end);
-    const matches = hashes.length && found.length === hashes.length
-      && found.every((entry, idx) => entry.hash === hashes[idx]);
-    return matches ? found.filter(({ block }) => !block.isSection).map(({ block }) => block) : null;
+    const found = aligned.slice(start, end);
+    if (!found.length || found.some((entry) => !entry)) return null;
+    return found.filter(({ block }) => !block.isSection).map(({ block }) => block);
   }
 
   function describeGroups(entries, { nextId, reason, baseline }) {
@@ -784,7 +790,9 @@ export default function createRegionalDiff({ document }) {
     const baselineBlocks = loaded && await getHashedBlocks(loaded, { site, config });
     return {
       html: buildHtmlFromBlocks(blocks, {
-        nextId, reason, baseline: baselineBlocks && { base, baselineBlocks },
+        nextId,
+        reason,
+        baseline: baselineBlocks && { aligned: alignBaseline(base, baselineBlocks) },
       }),
       skipped,
       review: review > 0,
