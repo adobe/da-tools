@@ -142,7 +142,7 @@ pending     = <group id>=<span>><proposal hashes>[><before>/<after>][@<n>];…
 | `memo` | The page's unit hash, or `-` for a decided deletion. Left out when it equals `base`. |
 | `@<n>` | The upstream version the record came from, an index into the version table. Left out for index 0. |
 | `#<group id>` | An open card's placeholder. Its old records (`span`) and the upstream proposal live in `pending` under the same id. |
-| `<before>/<after>` | The context of a pending entry: the hashes of the page's units between its cards and the nearest anchor on each side, as the last rollout that wrote the entry saw them. Left out when both lists are empty. |
+| `<before>/<after>` | The context of a pending entry: the hashes of the page's units between its cards and the nearest anchor on each side, as the last rollout that wrote the entry saw them. A rollout keeps the previous context when the units on a side don't match the unmatched records there one to one. Left out when both lists are empty. |
 
 Hashes are 12 hex characters, from canonical units with links normalized for `site` and `config`. A state stored for another path is ignored, as for a copied page. A value the engine can't read counts as no state.
 
@@ -284,7 +284,7 @@ const { committed, pending } = engine.commitReview({
 
 `commitReview` reads the `syncstate` in `metadata` and the page in `state.doc` (or `doc`). For each pending group with no markers left on the page:
 
-1. It hashes the page's units as the next rollout does (`site` and `config` normalize links), and aligns them with the records' memo side. Units that match their records are anchors. The group's region is the page's units in the gap that holds its placeholder. When the gap also holds records the author edited, or the entry has a context, the gap must start with the context's `before` units and end with its `after` units, in order. Those units keep their records, and the units between them are the region.
+1. It hashes the page's units as the next rollout does (`site` and `config` normalize links), and aligns them with the records' memo side. Units that match their records are anchors. The group's region is the page's units in the gap that holds its placeholder. When the gap also holds records the author edited, or the entry has a context, the gap must start with the context's `before` units and end with its `after` units, in order, one unit per unmatched record on each side of the placeholders. Those units keep their records, and the units between them are the region.
 2. It pairs the proposal with the region's units by position: equal units (p, p), different ones (p, l), extra proposal units (p, -), extra local units (-, l). Section breaks pair only with equal breaks.
 3. It replaces the placeholder with these records and removes the pending entry.
 

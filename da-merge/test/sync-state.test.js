@@ -55,7 +55,7 @@ const unit = async (html, options) => (await hashesOf(`<div>${html}</div>`, opti
 const H = {};
 before(async () => {
   [H.S] = await hashesOf('<div></div>');
-  await Promise.all(['A', 'A2', 'A3', 'A local', 'B', 'B2', 'B3', 'B local', 'C', 'C local', 'X', 'Up', 'Mine', 'Intro', 'New']
+  await Promise.all(['A', 'A2', 'A3', 'A local', 'B', 'B2', 'B3', 'B local', 'C', 'C local', 'D', 'X', 'Up', 'Mine', 'Intro', 'New']
     .map(async (text) => { H[text] = await unit(`<p>${text}</p>`); }));
 });
 
@@ -653,6 +653,27 @@ describe('sync state', () => {
       });
       const next = await copy({ source: page('<div><p>A2</p><p>B</p><p>C</p></div>'), target: resolved, sourceVersion: 'v2' });
       expect(next.report.groups).to.have.length(1);
+    });
+
+    it('leaves the entry pending when the author replaces its neighbors during review, and loses nothing', async () => {
+      const synced = page('<div><p>A</p><p>B</p><p>C</p><p>D</p></div>');
+      const UP = page('<div><p>A2</p><p>B</p><p>C</p><p>D</p></div>');
+      const first = await copy({ source: synced, target: synced, sourceVersion: 'v1' });
+      const card = await copy({ source: UP, target: first.html.replace('<p>A</p>', '<p>A local</p>'), sourceVersion: 'v2' });
+      expect(card.report.groups).to.have.length(1);
+      const edited = card.html.replace('<p>B</p><p>C</p>', '<p>A2</p>');
+      const renewed = await copy({ source: UP, target: edited, sourceVersion: 'v2' });
+      const [{ id }] = renewed.report.groups;
+      expect(stateOf(renewed.html ?? edited).pending[id]).to.not.have.property('context');
+      const resolved = resolveOnly(renewed.html ?? edited, id, CHOICE.neither);
+      expect(textOf(resolved)).to.equal('A2D');
+      expect(commit(resolved)).to.deep.equal({
+        committed: [], pending: [{ group: id, reason: COMMIT_REASON.neighborChanged }], html: null,
+      });
+      const next = await copy({ source: page('<div><p>A3</p><p>B</p><p>C</p><p>D</p></div>'), target: resolved, sourceVersion: 'v3' });
+      expect(next.report.counts.needsReview).to.be.above(0);
+      expect(textOf(next.html ?? resolved)).to.include('A2');
+      expect(textOf(v2Merge.resolveAllHtml(next.html ?? resolved, CHOICE.mine, hashing))).to.equal('A2D');
     });
 
     describe('with edited neighbors', () => {

@@ -182,14 +182,27 @@ function gaps(records, units) {
   });
 }
 
+const neighborCounts = (records, isPlaceholder) => {
+  const first = records.findIndex(isPlaceholder);
+  const last = records.findLastIndex(isPlaceholder);
+  const count = (list) => list.filter(({ group, memo }) => !group && memo).length;
+  return [count(records.slice(0, first)), count(records.slice(last + 1))];
+};
+
 export function recordContext(state, units) {
   const pending = { ...state.pending };
   gaps(state.records, units).forEach((gap) => {
     const groups = gap.records.filter(({ group }) => group && pending[group])
       .map(({ group }) => group);
+    if (!groups.length) return;
     const first = gap.units.indexOf(null);
     const before = first === -1 ? gap.units : gap.units.slice(0, first);
     const after = first === -1 ? [] : gap.units.slice(gap.units.lastIndexOf(null) + 1);
+    const [beforeCount, afterCount] = neighborCounts(
+      gap.records,
+      ({ group }) => group && pending[group],
+    );
+    if (before.length !== beforeCount || after.length !== afterCount) return;
     groups.forEach((group) => {
       const { context: _, ...entry } = pending[group];
       pending[group] = withContext(entry, before, after);
@@ -209,8 +222,8 @@ function regionOf({ records, units }, placeholders, pending) {
     .filter(({ rec }) => !rec.group && rec.memo).map(({ at }) => at);
   if (!neighbors.length && !before.length && !after.length) return units;
   const between = (from, to) => neighbors.some((at) => at > from && at < to);
-  if (between(first, last) || (!before.length && between(-1, first))
-    || (!after.length && between(last, records.length))
+  const [beforeCount, afterCount] = neighborCounts(records, (rec) => placeholders.includes(rec));
+  if (between(first, last) || before.length !== beforeCount || after.length !== afterCount
     || before.length + after.length > units.length || !startsWith(units, before)
     || !startsWith([...units].reverse(), [...after].reverse())) return null;
   return units.slice(before.length, units.length - after.length);
