@@ -11,6 +11,7 @@
  */
 export {
   default as createResolve, CHOICE, HASHES_META, groups, findGroup, recordHashes, recordDecision,
+  getSyncState,
 } from './resolve/resolve.js';
 export {
   SYNC_STATE_KEY, COMMIT_REASON, parseSyncState, formatSyncState, commitRecords,

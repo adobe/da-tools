@@ -31,7 +31,7 @@ export {
 } from './merge/apply-copy.js';
 export { REASON } from './utils/markup.js';
 export {
-  CHOICE, HASHES_META, groups, findGroup, recordHashes, recordDecision,
+  CHOICE, HASHES_META, groups, findGroup, recordHashes, recordDecision, getSyncState,
 } from './resolve/resolve.js';
 export { default as createParserAdapter } from './parser/parser-adapter.js';
 export { reviewHash } from './utils/block-hash.js';
@@ -39,7 +39,7 @@ export {
   HASH_LENGTH, ACCEPTED_KEY, REJECTED_KEY, ROLLOUT_BASE_KEY, ROLLOUT_ORDER_KEY, hashContent,
   getDiffHash,
 } from './utils/hashes.js';
-export { default as threeWayMerge, CONFLICT_POLICY } from './merge/smart-merge.js';
+export { default as threeWayMerge } from './merge/smart-merge.js';
 export { default as getElementMetadata } from './utils/metadata.js';
 
 export default class MergeEngine {

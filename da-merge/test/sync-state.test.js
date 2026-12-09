@@ -34,7 +34,7 @@ const page = (main, metadata = {}) => `<body><header></header><main>${main}</mai
 const BASE = '<div><p>A</p><p>B</p><p>C</p></div>';
 const rec = (base, memo = base, version = '') => ({ base, memo, version: base ? version : '' });
 const copy = (options) => v2Merge.applyCopy({
-  path: PATH, ...hashing, conflictPolicy: 'review', ...options,
+  path: PATH, ...hashing, ...options,
 });
 const stateOf = (html) => v2Merge.readSyncState(html, PATH);
 const metadataOf = (html) => getElementMetadata(
@@ -70,12 +70,25 @@ const inSync = async () => {
   return first.html;
 };
 
+const UPSTREAM = page('<div><p>A2</p><p>X</p><p>B</p><p>C</p></div>');
+
 const conflict = async (options = {}) => {
   const target = (await inSync()).replace('<p>A</p>', '<p>A local</p>');
   return copy({
-    source: page('<div><p>A2</p><p>B</p><p>C</p></div>'), target, sourceVersion: 'v2', ...options,
+    source: UPSTREAM, target, sourceVersion: 'v2', ...options,
   });
 };
+
+const cardMarkup = (group, upstream, local) => `<da-diff-deleted data-mdast="ignore" data-diff-group="${group}" data-diff-side="source" data-diff-kind="changed" data-diff-reason="both-changed"><p>${upstream}</p></da-diff-deleted><p da-diff-added="" data-diff-group="${group}" data-diff-side="local" data-diff-kind="changed">${local}</p>`;
+
+const adjacentCards = async () => withState(
+  `<div>${cardMarkup('g1', 'A2', 'A local')}${cardMarkup('g2', 'B2', 'B local')}<p>C</p></div>`,
+  [rec(H.S, H.S, 'v2'), { group: 'g1' }, { group: 'g2' }, rec(H.C, H.C, 'v2')],
+  {
+    g1: { span: [rec(H.A, H.A, 'v1')], proposal: [H.A2], version: 'v2' },
+    g2: { span: [rec(H.B, H.B, 'v1')], proposal: [H.B2], version: 'v2' },
+  },
+);
 
 describe('sync state', () => {
   describe('format', () => {
@@ -154,7 +167,7 @@ describe('sync state', () => {
       expect(textOf(applied.html)).to.equal('A localB2C');
       expect(stateOf(applied.html).records)
         .to.deep.equal([rec(H.S, H.S, 'v2'), rec(H.A, H.A, 'v2'), rec(H.B2, H.B2, 'v2'), rec(H.C, H.C, 'v2')]);
-      const next = await copy({ source: page('<div><p>A2</p><p>B2</p><p>C</p></div>'), target: applied.html, sourceVersion: 'v3' });
+      const next = await copy({ source: page('<div><p>A2</p><p>X</p><p>B2</p><p>C</p></div>'), target: applied.html, sourceVersion: 'v3' });
       expect(next.report.groups.map(({ reason }) => reason)).to.deep.equal(['both-changed']);
     });
 
@@ -170,7 +183,7 @@ describe('sync state', () => {
       expect(result.report.groups).to.have.length(1);
       const { records, pending } = stateOf(result.html);
       expect(records).to.deep.equal([rec(H.S, H.S, 'v2'), { group: 'g1' }, rec(H.B, H.B, 'v2'), rec(H.C, H.C, 'v2')]);
-      expect(pending).to.deep.equal({ g1: { span: [rec(H.A, H.A, 'v1')], proposal: [H.A2], version: 'v2' } });
+      expect(pending).to.deep.equal({ g1: { span: [rec(H.A, H.A, 'v1')], proposal: [H.A2, H.X], version: 'v2' } });
     });
 
     it('does not ask again about a proposal the author preserved', async () => {
@@ -178,7 +191,8 @@ describe('sync state', () => {
       const preserved = resolve(card.html, 'g1', CHOICE.mine);
       expect(stateOf(preserved).records[1]).to.deep.equal(rec(H.A2, H['A local'], 'v2'));
       expect(stateOf(preserved).pending).to.deep.equal({});
-      const again = await copy({ source: page('<div><p>A2</p><p>B</p><p>C</p></div>'), target: preserved, sourceVersion: 'v2' });
+      expect(stateOf(preserved).records[2]).to.deep.equal(rec(H.X, null, 'v2'));
+      const again = await copy({ source: UPSTREAM, target: preserved, sourceVersion: 'v2' });
       expect(again.html).to.equal(null);
       expect(again.report.outcome).to.equal(OUTCOME.unchanged);
     });
@@ -192,25 +206,15 @@ describe('sync state', () => {
         return { preserved, result };
       };
 
-      it('keeps the page and the record and reports it (skip, the default)', async () => {
+      it('keeps the page and moves the record to upstream', async () => {
         const { preserved, result } = await keptAgain();
-        expect(result.html).to.equal(null);
-        expect(result.report.outcome).to.equal(OUTCOME.incomplete);
-        expect(result.report.keptLocal).to.deep.equal([{
-          records: [rec(H.A2, H['A local'], 'v2')], upstream: [H.A3],
-        }]);
-        expect(result.report.counts.keptLocal).to.equal(1);
-        expect(textOf(preserved)).to.include('A local');
-        const again = await copy({ source: page('<div><p>A3</p><p>B</p><p>C</p></div>'), target: preserved, sourceVersion: 'v3' });
-        expect(again.report.keptLocal).to.have.length(1);
-      });
-
-      it('marks a card with reason previously-kept-local (mark)', async () => {
-        const { result } = await keptAgain({ keptPolicy: 'mark' });
-        expect(result.report.outcome).to.equal(OUTCOME.needsReview);
-        expect(result.report.groups.map(({ reason }) => reason))
-          .to.deep.equal([REASON.previouslyKeptLocal]);
-        expect(REASON.previouslyKeptLocal).to.equal('previously-kept-local');
+        expect(result.report.outcome).to.equal(OUTCOME.written);
+        expect(result.report.counts.skipped).to.equal(1);
+        expect(textOf(result.html)).to.equal(textOf(preserved));
+        expect(stateOf(result.html).records[1]).to.deep.equal(rec(H.A3, H['A local'], 'v3'));
+        const again = await copy({ source: page('<div><p>A3</p><p>B</p><p>C</p></div>'), target: result.html, sourceVersion: 'v3' });
+        expect(again.html).to.equal(null);
+        expect(again.report.outcome).to.equal(OUTCOME.unchanged);
       });
     });
 
@@ -225,7 +229,6 @@ describe('sync state', () => {
       const { records, pending } = stateOf(result.html);
       expect(records[1]).to.deep.equal({ group: 'g1' });
       expect(pending.g1).to.deep.equal({ span: [rec(H.A, H.A, 'v1')], proposal: [H.A3], version: 'v3' });
-      expect(result.report.unmarkable).to.deep.equal([]);
       const quiet = await copy({ source: page('<div><p>A3</p><p>B</p><p>C</p></div>'), target: result.html, sourceVersion: 'v3' });
       expect(quiet.html).to.equal(null);
       expect(quiet.report.outcome).to.equal(OUTCOME.needsReview);
@@ -262,19 +265,7 @@ describe('sync state', () => {
     });
 
     describe('adjacent open cards in one container', () => {
-      const twoCards = async () => {
-        const target = (await inSync()).replace('<p>A</p><p>B</p>', '<p>A local</p><p>B local</p>');
-        const result = await copy({ source: page('<div><p>A2</p><p>B2</p><p>C</p></div>'), target, sourceVersion: 'v2' });
-        expect(result.report.groups).to.have.length(2);
-        expect(stateOf(result.html)).to.deep.include({
-          records: [rec(H.S, H.S, 'v2'), { group: 'g1' }, { group: 'g2' }, rec(H.C, H.C, 'v2')],
-          pending: {
-            g1: { span: [rec(H.A, H.A, 'v1')], proposal: [H.A2], version: 'v2' },
-            g2: { span: [rec(H.B, H.B, 'v1')], proposal: [H.B2], version: 'v2' },
-          },
-        });
-        return result.html;
-      };
+      const twoCards = adjacentCards;
       const groupIdsOf = (html) => [...new Set([...mainOf(html).querySelectorAll('[data-diff-group]')]
         .map((el) => el.getAttribute('data-diff-group')))];
 
@@ -299,7 +290,6 @@ describe('sync state', () => {
         const html = await twoCards();
         const result = await copy({ source: page('<div><p>A</p><p>B2</p><p>C</p></div>'), target: html, sourceVersion: 'v3' });
         expect(result.html).to.not.equal(null);
-        expect(result.report.unmarkable).to.deep.equal([]);
         expect(groupIdsOf(result.html)).to.deep.equal(['g2']);
         expect(mainOf(result.html).querySelector('da-diff-deleted').textContent).to.equal('B2');
         expect(textOf(result.html)).to.equal('A localB2B localC');
@@ -326,7 +316,6 @@ describe('sync state', () => {
         const html = await twoCards();
         const result = await copy({ source: page('<div><p>A</p><p>B3</p><p>C</p></div>'), target: html, sourceVersion: 'v3' });
         expect(result.html).to.not.equal(null);
-        expect(result.report.unmarkable).to.deep.equal([]);
         expect(groupIdsOf(result.html)).to.deep.equal(['g2']);
         expect(mainOf(result.html).querySelector('da-diff-deleted').textContent).to.equal('B3');
         expect(textOf(result.html)).to.equal('A localB3B localC');
@@ -353,28 +342,19 @@ describe('sync state', () => {
       expect(pending).to.deep.equal({});
     });
 
-    it('reports a conflict it cannot mark on every rollout and keeps its records', async () => {
+    it('reports a conflict it cannot mark once, and records upstream', async () => {
       const target = (await inSync()).replace('<p>B</p>', '<p>B local</p>');
       const source = page('<div><p>A</p></div><div><p>B2</p><p>C</p></div>');
       const result = await copy({ source, target, sourceVersion: 'v2' });
-      expect(result.report.outcome).to.equal(OUTCOME.incomplete);
-      expect(result.report.unmarkable).to.have.length(1);
-      expect(result.report.unmarkable[0].records).to.deep.equal([rec(H.B, H.B, 'v1')]);
-      expect(result.report.counts.unmarkable).to.equal(1);
-      expect(result.report).to.not.have.property('skipped');
-      const saved = result.html ?? target;
-      expect(textOf(saved)).to.include('B local');
-      expect(stateOf(saved).records[2]).to.deep.equal(rec(H.B, H.B, 'v1'));
-      const again = await copy({ source, target: saved, sourceVersion: 'v2' });
-      expect(again.report.unmarkable).to.have.length(1);
-      expect(again.report.outcome).to.equal(OUTCOME.incomplete);
-    });
-
-    it('marks one card for a range that mixes a decided deletion with an inherited unit', async () => {
-      const target = withState('<div><p>B2</p></div>', [rec(H.S), rec(H.A, null), rec(H.B)]);
-      const result = await copy({ source: page('<div><p>A2</p><p>B</p></div>'), target });
-      expect(result.report.groups).to.have.length(1);
-      expect(result.report.keptLocal).to.deep.equal([]);
+      expect(result.report.outcome).to.equal(OUTCOME.needsReview);
+      expect(result.report.groups).to.deep.equal([]);
+      expect(result.report.counts.skipped).to.equal(0);
+      expect(textOf(result.html)).to.include('B local');
+      expect(stateOf(result.html).records.slice(2, 4))
+        .to.deep.equal([rec(H.S, null, 'v2'), rec(H.B2, H['B local'], 'v2')]);
+      const again = await copy({ source, target: result.html, sourceVersion: 'v2' });
+      expect(again.html).to.equal(null);
+      expect(again.report.outcome).to.equal(OUTCOME.unchanged);
     });
 
     it('merges an emptied page that has records, so decided deletions stay out', async () => {
@@ -388,7 +368,6 @@ describe('sync state', () => {
       const source = page('<div><p>A</p><p>B</p><p>X</p><p>C</p><p>D</p></div>');
       const result = await copy({ source, target, sourceVersion: 'v2' });
       expect(result.report.outcome).to.equal(OUTCOME.written);
-      expect(result.report.keptLocal).to.deep.equal([]);
       expect(textOf(result.html)).to.equal('AXD');
       expect(stateOf(result.html).records)
         .to.deep.equal([H.S, H.A, null, H.X, null, H.D].map((memo, idx) => rec([H.S, H.A, H.B, H.X, H.C, H.D][idx], memo, 'v2')));
@@ -449,8 +428,7 @@ describe('sync state', () => {
       const lost = await lossy.applyCopy({
         path: PATH,
         ...hashing,
-        conflictPolicy: 'review',
-        source: page('<div><p>A2</p><p>B</p><p>C</p></div>'),
+        source: UPSTREAM,
         target,
         loadVersionHtml: async () => page('<div><p>Lost</p></div>'),
       });
@@ -487,21 +465,12 @@ describe('sync state', () => {
         .to.deep.equal([H.S, H.A2, H.B2, H.C2].map((h) => rec(h, h, 'v4')));
     });
 
-    it('keeps the version of a unit kept against upstream that upstream changed again', async () => {
-      const preserved = resolve((await conflict()).html, 'g1', CHOICE.mine);
-      const result = await copy({ source: page('<div><p>A3</p><p>B2</p><p>C</p></div>'), target: preserved, sourceVersion: 'v3' });
-      expect(stateOf(result.html).records).to.deep.equal([
-        rec(H.S, H.S, 'v3'), rec(H.A2, H['A local'], 'v2'), rec(H.B2, H.B2, 'v3'), rec(H.C, H.C, 'v3'),
-      ]);
-      expect(tableOf(result.html)).to.equal('v3,v2');
-    });
-
     it('points an open card at the current version only where upstream still has its units', async () => {
       const card = await conflict();
-      const result = await copy({ source: page('<div><p>A2</p><p>B</p><p>C2</p></div>'), target: card.html, sourceVersion: 'v3' });
+      const result = await copy({ source: page('<div><p>A2</p><p>X</p><p>B</p><p>C2</p></div>'), target: card.html, sourceVersion: 'v3' });
       expect(stateOf(result.html)).to.deep.include({
         records: [rec(H.S, H.S, 'v3'), { group: 'g1' }, rec(H.B, H.B, 'v3'), rec(H.C2, H.C2, 'v3')],
-        pending: { g1: { span: [rec(H.A, H.A, 'v1')], proposal: [H.A2], version: 'v3' } },
+        pending: { g1: { span: [rec(H.A, H.A, 'v1')], proposal: [H.A2, H.X], version: 'v3' } },
       });
       const a = 'aaaaaaaaaaaa';
       const b = 'bbbbbbbbbbbb';
@@ -549,7 +518,7 @@ describe('sync state', () => {
       const target = applied.html.replace('<p>A</p>', '<p>A local</p>');
       const calls = [];
       const result = await copy({
-        source: page('<div><p>A2</p><p>B2</p><p>C</p></div>'),
+        source: page('<div><p>A2</p><p>X</p><p>B2</p><p>C</p></div>'),
         target,
         sourceVersion: 'v3',
         loadVersionHtml: async (id) => {
@@ -715,53 +684,60 @@ describe('sync state', () => {
       const { html, committed, pending } = await decide(CHOICE.source);
       expect(committed).to.deep.equal(['g1']);
       expect(pending).to.deep.equal([]);
-      expect(textOf(html)).to.equal('A2BC');
-      expect(stateOf(html)).to.deep.include({ records: rest([rec(H.A2, H.A2, 'v2')]), pending: {} });
+      expect(textOf(html)).to.equal('A2XBC');
+      expect(stateOf(html)).to.deep.include({
+        records: rest([rec(H.A2, H.A2, 'v2'), rec(H.X, H.X, 'v2')]), pending: {},
+      });
     });
 
     it('records Preserve as kept against upstream (p, l)', async () => {
       const { html } = await decide(CHOICE.mine);
       expect(textOf(html)).to.equal('A localBC');
-      expect(stateOf(html).records).to.deep.equal(rest([rec(H.A2, H['A local'], 'v2')]));
+      expect(stateOf(html).records)
+        .to.deep.equal(rest([rec(H.A2, H['A local'], 'v2'), rec(H.X, null, 'v2')]));
     });
 
     it('records the final content after Keep Both, whatever the author clicked', async () => {
       const both = await decide(CHOICE.both);
-      expect(stateOf(both.html).records)
-        .to.deep.equal(rest([rec(H.A2, H.A2, 'v2'), rec(null, H['A local'])]));
+      expect(stateOf(both.html).records).to.deep
+        .equal(rest([rec(H.A2, H.A2, 'v2'), rec(H.X, H.X, 'v2'), rec(null, H['A local'])]));
       const final = await unit('<p>A final</p>');
-      const edited = await decide(CHOICE.both, (html) => html.replace('<p>A2</p><p>A local</p>', '<p>A final</p>'));
+      const edited = await decide(CHOICE.both, (html) => html.replace('<p>A2</p><p>X</p><p>A local</p>', '<p>A final</p>'));
       expect(textOf(edited.html)).to.equal('A finalBC');
-      expect(stateOf(edited.html).records).to.deep.equal(rest([rec(H.A2, final, 'v2')]));
-      const again = await copy({ source: page('<div><p>A2</p><p>B</p><p>C</p></div>'), target: edited.html, sourceVersion: 'v2' });
+      expect(stateOf(edited.html).records)
+        .to.deep.equal(rest([rec(H.A2, final, 'v2'), rec(H.X, null, 'v2')]));
+      const again = await copy({ source: UPSTREAM, target: edited.html, sourceVersion: 'v2' });
       expect(again.html).to.equal(null);
       expect(again.report.outcome).to.equal(OUTCOME.unchanged);
       const accepted = await decide(CHOICE.source, (html) => html.replace('<p>A2</p>', '<p>A final</p>'));
-      expect(stateOf(accepted.html).records).to.deep.equal(rest([rec(H.A2, final, 'v2')]));
+      expect(stateOf(accepted.html).records)
+        .to.deep.equal(rest([rec(H.A2, final, 'v2'), rec(H.X, H.X, 'v2')]));
     });
 
     it('records Keep Neither as a decided deletion (p, -)', async () => {
       const { html } = await decide(CHOICE.neither);
       expect(textOf(html)).to.equal('BC');
-      expect(stateOf(html).records).to.deep.equal(rest([rec(H.A2, null, 'v2')]));
-      expect(metadataOf(html).syncstate.text).to.include(`|v2|${H.S};${H.A2}:-;`);
+      expect(stateOf(html).records)
+        .to.deep.equal(rest([rec(H.A2, null, 'v2'), rec(H.X, null, 'v2')]));
+      expect(metadataOf(html).syncstate.text).to.include(`|v2|${H.S};${H.A2}:-;${H.X}:-;`);
     });
 
     it('drops the span of a removed card the page deleted, and records a kept unit as local-only', async () => {
       const target = (await inSync()).replace('<p>B</p>', '<p>B local</p>');
-      const card = await copy({ source: page('<div><p>A</p><p>C</p></div>'), target, sourceVersion: 'v2' });
+      const source = page('<div><p>A</p><p>C</p><p>D</p></div>');
+      const card = await copy({ source, target, sourceVersion: 'v2' });
       expect(card.report.groups[0].kinds).to.deep.equal(['removed']);
       expect(stateOf(card.html).pending.g1).to.deep.equal({ span: [rec(H.B, H.B, 'v1')], proposal: [], version: 'v2' });
-      const [s, a, c] = [H.S, H.A, H.C].map((h) => rec(h, h, 'v2'));
+      const [s, a, c, d] = [H.S, H.A, H.C, H.D].map((h) => rec(h, h, 'v2'));
       const accepted = resolve(card.html, 'g1', CHOICE.source);
-      expect(textOf(accepted)).to.equal('AC');
-      expect(stateOf(accepted)).to.deep.include({ records: [s, a, c], pending: {} });
+      expect(textOf(accepted)).to.equal('ACD');
+      expect(stateOf(accepted)).to.deep.include({ records: [s, a, c, d], pending: {} });
       const kept = resolve(card.html, 'g1', CHOICE.mine);
-      expect(textOf(kept)).to.equal('AB localC');
-      expect(stateOf(kept).records).to.deep.equal([s, a, rec(null, H['B local']), c]);
-      const again = await copy({ source: page('<div><p>A</p><p>C</p></div>'), target: kept, sourceVersion: 'v2' });
+      expect(textOf(kept)).to.equal('AB localCD');
+      expect(stateOf(kept).records).to.deep.equal([s, a, rec(null, H['B local']), c, d]);
+      const again = await copy({ source, target: kept, sourceVersion: 'v2' });
       expect(again.report.counts.needsReview).to.equal(0);
-      expect(textOf(again.html ?? kept)).to.equal('AB localC');
+      expect(textOf(again.html ?? kept)).to.equal('AB localCD');
     });
 
     it('leaves an entry pending when the author also deleted a neighbor, and offers it again', async () => {
@@ -772,13 +748,13 @@ describe('sync state', () => {
       expect(result).to.deep.equal({
         committed: [], pending: [{ group: 'g1', reason: COMMIT_REASON.neighborChanged }], html: null,
       });
-      const next = await copy({ source: page('<div><p>A2</p><p>B</p><p>C</p></div>'), target: resolved, sourceVersion: 'v2' });
+      const next = await copy({ source: UPSTREAM, target: resolved, sourceVersion: 'v2' });
       expect(next.report.groups).to.have.length(1);
     });
 
     it('leaves the entry pending when the author replaces its neighbors during review, and loses nothing', async () => {
       const synced = page('<div><p>A</p><p>B</p><p>C</p><p>D</p></div>');
-      const UP = page('<div><p>A2</p><p>B</p><p>C</p><p>D</p></div>');
+      const UP = page('<div><p>A2</p><p>X</p><p>B</p><p>C</p><p>D</p></div>');
       const first = await copy({ source: synced, target: synced, sourceVersion: 'v1' });
       const card = await copy({ source: UP, target: first.html.replace('<p>A</p>', '<p>A local</p>'), sourceVersion: 'v2' });
       expect(card.report.groups).to.have.length(1);
@@ -791,14 +767,14 @@ describe('sync state', () => {
       expect(commit(resolved)).to.deep.equal({
         committed: [], pending: [{ group: id, reason: COMMIT_REASON.neighborChanged }], html: null,
       });
-      const next = await copy({ source: page('<div><p>A3</p><p>B</p><p>C</p><p>D</p></div>'), target: resolved, sourceVersion: 'v3' });
+      const next = await copy({ source: page('<div><p>A3</p><p>X</p><p>B</p><p>C</p><p>D</p></div>'), target: resolved, sourceVersion: 'v3' });
       expect(next.report.counts.needsReview).to.be.above(0);
       expect(textOf(next.html ?? resolved)).to.include('A2');
       expect(textOf(v2Merge.resolveAllHtml(next.html ?? resolved, CHOICE.mine, hashing))).to.equal('A2D');
     });
 
     describe('with edited neighbors', () => {
-      const UP = page('<div><p>A</p><p>B2</p><p>C</p></div>');
+      const UP = page('<div><p>A</p><p>B2</p><p>New</p><p>C</p></div>');
       const card = async () => {
         const target = (await inSync()).replace('<p>A</p><p>B</p><p>C</p>', '<p>A local</p><p>B local</p><p>C local</p>');
         const result = await copy({ source: UP, target, sourceVersion: 'v2' });
@@ -817,7 +793,7 @@ describe('sync state', () => {
         expect(preserved.pending).to.deep.equal([]);
         expect(textOf(preserved.html)).to.equal('A localB localC local');
         expect(stateOf(preserved.html)).to.deep.include({
-          records: around(rec(H.B2, H['B local'], 'v2')), pending: {},
+          records: around(rec(H.B2, H['B local'], 'v2'), rec(H.New, null, 'v2')), pending: {},
         });
         const again = await copy({ source: UP, target: preserved.html, sourceVersion: 'v2' });
         expect(again.html).to.equal(null);
@@ -827,10 +803,11 @@ describe('sync state', () => {
       it('records Keep Both merged into one unit as (p, final)', async () => {
         const final = await unit('<p>B final</p>');
         const both = resolveOnly(await card(), 'g1', CHOICE.both);
-        expect(textOf(both)).to.equal('A localB2B localC local');
-        const result = commit(both.replace('<p>B2</p><p>B local</p>', '<p>B final</p>'));
+        expect(textOf(both)).to.equal('A localB2NewB localC local');
+        const result = commit(both.replace('<p>B2</p><p>New</p><p>B local</p>', '<p>B final</p>'));
         expect(result.committed).to.deep.equal(['g1']);
-        expect(stateOf(result.html).records).to.deep.equal(around(rec(H.B2, final, 'v2')));
+        expect(stateOf(result.html).records)
+          .to.deep.equal(around(rec(H.B2, final, 'v2'), rec(H.New, null, 'v2')));
       });
 
       it('leaves the entry pending when the author deletes a neighbor during review', async () => {
@@ -857,11 +834,11 @@ describe('sync state', () => {
         const after = commit(preserved.replace('<p>B local</p>', '<p>B local</p><p>X</p>'));
         expect(after.committed).to.deep.equal(['g1']);
         expect(stateOf(after.html).records)
-          .to.deep.equal(around(rec(H.B2, H['B local'], 'v2'), rec(null, H.X)));
+          .to.deep.equal(around(rec(H.B2, H['B local'], 'v2'), rec(H.New, H.X, 'v2')));
         const before = commit(preserved.replace('<p>B local</p>', '<p>X</p><p>B local</p>'));
         expect(before.committed).to.deep.equal(['g1']);
         expect(stateOf(before.html).records)
-          .to.deep.equal(around(rec(H.B2, H.X, 'v2'), rec(null, H['B local'])));
+          .to.deep.equal(around(rec(H.B2, H.X, 'v2'), rec(H.New, H['B local'], 'v2')));
         await Promise.all([after.html, before.html].map(async (html) => {
           const again = await copy({ source: UP, target: html, sourceVersion: 'v2' });
           expect(again.report.counts.needsReview).to.equal(0);
@@ -871,7 +848,7 @@ describe('sync state', () => {
     });
 
     describe('with a neighbor edited before the rollout', () => {
-      const UP = page('<div><p>A2</p><p>B</p><p>C</p></div>');
+      const UP = page('<div><p>A2</p><p>New</p><p>B</p><p>C</p></div>');
       const card = async () => {
         const target = (await inSync()).replace('<p>A</p><p>B</p>', '<p>A local</p><p>B local</p>');
         const result = await copy({ source: UP, target, sourceVersion: 'v2' });
@@ -885,7 +862,7 @@ describe('sync state', () => {
         expect(result.committed).to.deep.equal(['g1']);
         expect(textOf(result.html)).to.equal('B localC');
         expect(stateOf(result.html)).to.deep.include({
-          records: [rec(H.S, H.S, 'v2'), rec(H.A2, null, 'v2'), rec(H.B, H.B, 'v2'), rec(H.C, H.C, 'v2')],
+          records: [rec(H.S, H.S, 'v2'), rec(H.A2, null, 'v2'), rec(H.New, null, 'v2'), rec(H.B, H.B, 'v2'), rec(H.C, H.C, 'v2')],
           pending: {},
         });
       });
@@ -896,7 +873,7 @@ describe('sync state', () => {
         expect(commit(resolved)).to.deep.equal({
           committed: [], pending: [{ group: 'g1', reason: COMMIT_REASON.neighborChanged }], html: null,
         });
-        const next = await copy({ source: page('<div><p>A3</p><p>B</p><p>C</p></div>'), target: resolved, sourceVersion: 'v3' });
+        const next = await copy({ source: page('<div><p>A3</p><p>New</p><p>B</p><p>C</p></div>'), target: resolved, sourceVersion: 'v3' });
         expect(next.report.counts.needsReview).to.equal(1);
         expect(textOf(next.html)).to.include('A2');
         expect(textOf(v2Merge.resolveAllHtml(next.html, CHOICE.mine, hashing))).to.equal('A2C');
@@ -906,23 +883,21 @@ describe('sync state', () => {
     describe('with cards still open', () => {
       it('commits only the resolved cards', async () => {
         const target = (await inSync()).replace('<p>A</p>', '<p>A local</p>').replace('<p>C</p>', '<p>C local</p>');
-        const cards = await copy({ source: page('<div><p>A2</p><p>B</p><p>C2</p></div>'), target, sourceVersion: 'v2' });
+        const cards = await copy({ source: page('<div><p>A2</p><p>X</p><p>B</p><p>C2</p><p>New</p></div>'), target, sourceVersion: 'v2' });
         expect(cards.report.groups.map(({ id }) => id)).to.deep.equal(['g1', 'g2']);
         const result = commit(resolveOnly(cards.html, 'g1', CHOICE.mine));
         expect(result.committed).to.deep.equal(['g1']);
         expect(result.pending).to.deep.equal([{ group: 'g2', reason: COMMIT_REASON.open }]);
         const { records, pending } = stateOf(result.html);
         const C2 = await unit('<p>C2</p>');
-        expect(records).to.deep.equal([rec(H.S, H.S, 'v2'), rec(H.A2, H['A local'], 'v2'), rec(H.B, H.B, 'v2'), { group: 'g2' }]);
-        expect(pending).to.deep.equal({ g2: { span: [rec(H.C, H.C, 'v1')], proposal: [C2], version: 'v2' } });
+        expect(records).to.deep.equal([rec(H.S, H.S, 'v2'), rec(H.A2, H['A local'], 'v2'), rec(H.X, null, 'v2'), rec(H.B, H.B, 'v2'), { group: 'g2' }]);
+        expect(pending).to.deep.equal({ g2: { span: [rec(H.C, H.C, 'v1')], proposal: [C2, H.New], version: 'v2' } });
         expect(v2Merge.diffSummary(result.html).groups.map(({ id }) => id)).to.deep.equal(['g2']);
       });
 
       it('leaves a resolved card pending while an open card shares its region', async () => {
-        const B2 = page('<div><p>A2</p><p>B2</p><p>C</p></div>');
-        const target = (await inSync()).replace('<p>A</p><p>B</p>', '<p>A local</p><p>B local</p>');
-        const adjacent = await copy({ source: B2, target, sourceVersion: 'v2' });
-        expect(adjacent.report.groups.map(({ id }) => id)).to.deep.equal(['g1', 'g2']);
+        const adjacent = { html: await adjacentCards() };
+        expect(v2Merge.diffSummary(adjacent.html).groups.map(({ id }) => id)).to.deep.equal(['g1', 'g2']);
         const result = commit(resolveOnly(adjacent.html, 'g1', CHOICE.mine));
         expect(result).to.deep.equal({
           committed: [],
@@ -943,29 +918,29 @@ describe('sync state', () => {
     describe('never committed', () => {
       it('converges at the next rollout when the page now equals upstream', async () => {
         const accepted = resolveOnly((await conflict()).html, 'g1', CHOICE.source);
-        const next = await copy({ source: page('<div><p>A2</p><p>B</p><p>C</p></div>'), target: accepted, sourceVersion: 'v2' });
+        const next = await copy({ source: UPSTREAM, target: accepted, sourceVersion: 'v2' });
         expect(next.report.counts.needsReview).to.equal(0);
         expect(next.report.outcome).to.equal(OUTCOME.written);
-        expect(textOf(next.html)).to.equal('A2BC');
+        expect(textOf(next.html)).to.equal('A2XBC');
         expect(stateOf(next.html)).to.deep.include({
-          records: [H.S, H.A2, H.B, H.C].map((h) => rec(h, h, 'v2')), pending: {},
+          records: [H.S, H.A2, H.X, H.B, H.C].map((h) => rec(h, h, 'v2')), pending: {},
         });
       });
 
       it('offers the card again otherwise', async () => {
         const preserved = resolveOnly((await conflict()).html, 'g1', CHOICE.mine);
-        const next = await copy({ source: page('<div><p>A2</p><p>B</p><p>C</p></div>'), target: preserved, sourceVersion: 'v2' });
+        const next = await copy({ source: UPSTREAM, target: preserved, sourceVersion: 'v2' });
         expect(next.report.groups.map(({ reason }) => reason)).to.deep.equal([REASON.bothChanged]);
         expect(mainOf(next.html).querySelector('[da-diff-added]').textContent).to.equal('A local');
         const { records, pending } = stateOf(next.html);
         expect(records[1]).to.deep.equal({ group: 'g1' });
-        expect(pending.g1).to.deep.equal({ span: [rec(H.A, H.A, 'v1')], proposal: [H.A2], version: 'v2' });
+        expect(pending.g1).to.deep.equal({ span: [rec(H.A, H.A, 'v1')], proposal: [H.A2, H.X], version: 'v2' });
       });
     });
 
     it('writes every commit in one metadata transaction', async () => {
       const target = (await inSync()).replace('<p>A</p>', '<p>A local</p>').replace('<p>C</p>', '<p>C local</p>');
-      const cards = await copy({ source: page('<div><p>A2</p><p>B</p><p>C2</p></div>'), target, sourceVersion: 'v2' });
+      const cards = await copy({ source: page('<div><p>A2</p><p>X</p><p>B</p><p>C2</p><p>New</p></div>'), target, sourceVersion: 'v2' });
       const resolved = v2Merge.resolveAllHtml(cards.html, CHOICE.mine, hashing);
       const { state, metadata } = adapter.aem2doc(resolved);
       const writes = [];
@@ -1047,7 +1022,7 @@ describe('sync state', () => {
       const linked = { site, config: { config: { data: [{ key: 'source.fragment.hostnames', value: 'main--other--org.aem.live' }] } } };
       const target = (await inSync()).replace('<p>A</p>', '<p>A <a href="https://main--other--org.hlx.page/x">x</a></p>');
       const card = await copy({
-        source: page('<div><p>A2</p><p>B</p><p>C</p></div>'), target, sourceVersion: 'v2', ...linked,
+        source: UPSTREAM, target, sourceVersion: 'v2', ...linked,
       });
       const preserved = resolve(card.html, 'g1', CHOICE.mine, linked);
       const rolled = await v2Merge.getBlockHashes({

@@ -114,6 +114,8 @@ function storedSyncState(metadata) {
   return { name, base, state: currentSyncState(state, base ? metadata.get(base) : null) };
 }
 
+export const getSyncState = (metadata) => storedSyncState(metadata).state;
+
 /**
  * Records review hashes for a page without a sync state, and for a page that also has
  * `rolloutbase`. A page with only a sync state records nothing when a card is resolved:

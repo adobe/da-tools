@@ -16,7 +16,7 @@ import { ROLLOUT_BASE_KEY, ROLLOUT_ORDER_KEY, getDiffHash } from '../utils/hashe
 import {
   SYNC_STATE_KEY, baseHashes, expandRecords, proposesChange, readSyncState, record,
 } from '../utils/sync-state.js';
-import { CONFLICT_POLICY, withDecidedDeletions } from './smart-merge.js';
+import { withDecidedDeletions } from './smart-merge.js';
 
 export const DA_METADATA_SELECTOR = 'body > .da-metadata';
 const EMPTY_TAGS = new Set(['DIV', 'P', 'BR']);
@@ -291,8 +291,7 @@ export default function createSmartOverwrite({ Node, regional }) {
   }
 
   async function smartRollout({
-    source, dest, path, site, config, version = '', loadVersionDoc = null, keptPolicy = 'skip',
-    conflictPolicy = CONFLICT_POLICY.keepLocal, maxUnits = MAX_UNITS,
+    source, dest, path, site, config, version = '', loadVersionDoc = null, maxUnits = MAX_UNITS,
     snapshot = isSnapshotPath(path),
   }) {
     if (!dest) {
@@ -331,8 +330,6 @@ export default function createSmartOverwrite({ Node, regional }) {
         config,
         version,
         loadVersionDoc,
-        keptPolicy,
-        conflictPolicy,
         pending: state.pending,
       });
       return {

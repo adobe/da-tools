@@ -96,6 +96,18 @@ describe('dual mode (legacyMetadata)', () => {
       expect(rowOf(result.html, 'rolloutbase')).to.equal(mainBase(source));
     });
 
+    it('on a conflict it keeps without markers, so later rollouts report nothing', async () => {
+      const target = (await inSync()).replace('<p>B</p>', '<p>B local</p>');
+      const source = page(`${main('A')}${main('B2', 'C')}`);
+      const result = await smart(source, target);
+      expect(result.report.outcome).to.equal(OUTCOME.needsReview);
+      expect(textsOf(result.html)).to.deep.equal(['A', 'B local', 'C']);
+      expect(rowOf(result.html, 'rolloutbase')).to.equal(mainBase(source));
+      const again = await smart(source, result.html);
+      expect(again.html).to.equal(null);
+      expect(again.report.outcome).to.equal(OUTCOME.unchanged);
+    });
+
     it('on an upstream reorder the page keeps, in the order main keeps', async () => {
       const base = page(`${main('A', 'B')}${main('C', 'D')}`);
       const target = (await mark(base, page(`${main('A local', 'B')}${main('C', 'D')}`))).html;
@@ -261,9 +273,23 @@ describe('dual mode (legacyMetadata)', () => {
       expect([...only.keys()]).to.deep.equal(['syncstate']);
     });
 
+    it('reads the sync state of editor metadata only while rolloutbase matches its hash', () => {
+      const base = `${PATH.toLowerCase()}|${a}`;
+      const dual = `${value}|${getDiffHash(base)}`;
+      const state = parseSyncState(dual);
+      expect(resolveEntry.getSyncState(new Map([['SyncState', dual], ['rolloutBase', base]])))
+        .to.deep.equal(state);
+      expect(resolveEntry.getSyncState(new Map([['syncstate', dual], ['rolloutbase', `${base},${b}`]])))
+        .to.equal(null);
+      expect(resolveEntry.getSyncState(new Map([['syncstate', dual]]))).to.equal(null);
+      expect(resolveEntry.getSyncState(new Map([['syncstate', value]]))).to.deep.equal(parseSyncState(value));
+      expect(resolveEntry.getSyncState(new Map([['syncstate', 'not a state']]))).to.equal(null);
+      expect(resolveEntry.getSyncState(new Map())).to.equal(null);
+    });
+
     it('resolves and commits a card on a dual page, keeping the hash', async () => {
       const target = (await inSync()).replace('<p>A</p>', '<p>A local</p>');
-      const card = await smart(page(main('A2', 'B', 'C')), target, { conflictPolicy: 'review' });
+      const card = await smart(page(main('A2', 'Y', 'B', 'C')), target);
       const hash = stateOf(card.html).rolloutBaseHash;
       expect(hash).to.match(/^[0-9a-f]{12}$/);
       const resolved = v2Merge.resolveHtml(card.html, 'g1', CHOICE.mine, hashing);
@@ -276,7 +302,7 @@ describe('dual mode (legacyMetadata)', () => {
 
     it('treats a sync state an old app outdated as absent', async () => {
       const target = (await inSync()).replace('<p>A</p>', '<p>A local</p>');
-      const card = await smart(page(main('A2', 'B', 'C')), target, { conflictPolicy: 'review' });
+      const card = await smart(page(main('A2', 'Y', 'B', 'C')), target);
       const old = withRow(card.html, 'rolloutbase', `${PATH.toLowerCase()}|${a}`);
       const resolved = v2Merge.resolveHtml(old, 'g1', CHOICE.mine, hashing);
       expect(v2Merge.commitReviewHtml(resolved, hashing).committed).to.deep.equal([]);

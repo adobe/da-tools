@@ -363,12 +363,11 @@ describe('smartMerge', () => {
     const result = await smartMerge({
       site: 'site',
       config: {},
-      conflictPolicy: 'review',
       base: await hashes(toDoc(base)),
       source: toDoc(source),
       dest: toDoc(dest),
     });
-    return { ...result, html: withoutGroups(result.html), unmarkable: result.unmarkable.length };
+    return { ...result, html: withoutGroups(result.html), flagged: result.flagged };
   };
 
   const mainDoc = (main) => {
@@ -380,84 +379,87 @@ describe('smartMerge', () => {
     const result = await smartMerge({
       site: 'site',
       config: {},
-      conflictPolicy: 'review',
       base: await hashes(mainDoc(base)),
       source: mainDoc(source),
       dest: mainDoc(dest),
     });
-    return { ...result, unmarkable: result.unmarkable.length };
+    return { ...result, flagged: result.flagged };
   };
 
   it('keeps section boundaries when upstream reorders a section and changes its wrapper', async () => {
-    const { html, unmarkable } = await mergeMains({
+    const { html, flagged } = await mergeMains({
       base: '<div id="a"><p>A</p></div><div id="b"><p>B</p></div>',
       source: '<div id="b-new"><p>B</p></div><div id="a"><p>A</p></div>',
       dest: '<div id="a"><p>A localized</p></div><div id="b"><p>B</p></div>',
     });
     expect(html).to.equal('<div id="a"><p>A localized</p></div><div id="b-new"><p>B</p></div>');
-    expect(unmarkable).to.equal(0);
+    expect(flagged).to.equal(0);
   });
 
   it('keeps the local wrapper when both sides changed it and upstream also reordered', async () => {
-    const { html, unmarkable } = await mergeMains({
+    const { html, flagged, skipped } = await mergeMains({
       base: '<div id="a"><p>A</p></div><div id="b"><p>B</p></div>',
       source: '<div id="b-new"><p>B</p></div><div id="a"><p>A</p></div>',
       dest: '<div id="a"><p>A localized</p></div><div id="b-apac"><p>B</p></div>',
     });
     expect(html).to.equal('<div id="a"><p>A localized</p></div><div id="b-apac"><p>B</p></div>');
-    expect(unmarkable).to.equal(1);
+    expect(flagged).to.equal(0);
+    expect(skipped).to.equal(1);
   });
 
   it('applies global edits and keeps local edits to other blocks', async () => {
-    const { html, unmarkable } = await merge({
+    const { html, flagged } = await merge({
       base: '<h1>A</h1><p>B</p><p>C</p>',
       source: '<h1>A</h1><p>B2</p><p>C</p>',
       dest: '<h1>A local</h1><p>B</p><p>C</p>',
     });
     expect(html).to.equal('<div><h1>A local</h1><p>B2</p><p>C</p></div>');
-    expect(unmarkable).to.equal(0);
+    expect(flagged).to.equal(0);
   });
 
-  it('offers the global version beside the local one when both edited the same block', async () => {
-    const { html, unmarkable, review } = await merge({
+  it('keeps the local version when both edited the same block', async () => {
+    const {
+      html, flagged, review, skipped,
+    } = await merge({
       base: '<h1>A</h1><p>B</p><p>C</p>',
       source: '<h1>A</h1><p>B global</p><p>C</p>',
       dest: '<h1>A</h1><p>B local</p><p>C</p>',
     });
-    expect(html).to.equal('<div><h1>A</h1><da-diff-deleted data-mdast="ignore"><p>B global</p></da-diff-deleted><p da-diff-added="">B local</p><p>C</p></div>');
-    expect(unmarkable).to.equal(0);
-    expect(review).to.be.true;
+    expect(html).to.equal('<div><h1>A</h1><p>B local</p><p>C</p></div>');
+    expect(flagged).to.equal(0);
+    expect(skipped).to.equal(1);
+    expect(review).to.be.false;
   });
 
   it('does not count a skip when both sides made the same edit', async () => {
-    const { html, unmarkable } = await merge({
+    const { html, flagged } = await merge({
       base: '<p>A</p><p>B</p>',
       source: '<p>A</p><p>B2</p>',
       dest: '<p>A</p><p>B2</p>',
     });
     expect(html).to.equal('<div><p>A</p><p>B2</p></div>');
-    expect(unmarkable).to.equal(0);
+    expect(flagged).to.equal(0);
   });
 
   it('applies global inserts and deletes while keeping local inserts', async () => {
-    const { html, unmarkable } = await merge({
+    const { html, flagged } = await merge({
       base: '<p>A</p><p>B</p><p>C</p><p>D</p>',
       source: '<p>A</p><p>New</p><p>B</p><p>D</p>',
       dest: '<p>A</p><p>B</p><p>C</p><p>D</p><p>Local</p>',
     });
     expect(html).to.equal('<div><p>A</p><p>New</p><p>B</p><p>D</p><p>Local</p></div>');
-    expect(unmarkable).to.equal(0);
+    expect(flagged).to.equal(0);
   });
 
-  it('keeps and marks a locally edited block that global deleted', async () => {
-    const { html, unmarkable, review } = await merge({
+  it('keeps a locally edited block that global deleted', async () => {
+    const { html, removedUpstream, review } = await merge({
       base: '<p>A</p><p>B</p><p>C</p>',
       source: '<p>A</p><p>C</p>',
       dest: '<p>A</p><p>B local</p><p>C</p>',
     });
-    expect(html).to.equal('<div><p>A</p><p da-diff-added="">B local</p><p>C</p></div>');
-    expect(unmarkable).to.equal(0);
-    expect(review).to.be.true;
+    expect(html).to.equal('<div><p>A</p><p>B local</p><p>C</p></div>');
+    expect(removedUpstream).to.equal(1);
+    expect(review).to.be.false;
   });
 
   it('applies a global reorder when the destination is unchanged', async () => {
@@ -471,17 +473,17 @@ describe('smartMerge', () => {
 
   it('preserves sections and blocks', async () => {
     const block = '<div class="hero"><div><div>Hero</div></div></div>';
-    const { html, unmarkable } = await merge({
+    const { html, flagged } = await merge({
       base: [`${block}<p>A</p>`, '<p>B</p>'],
       source: [`${block}<p>A2</p>`, '<p>B</p>'],
       dest: [`${block}<p>A</p>`, '<p>B local</p>'],
     });
     expect(html).to.equal(`<div>${block}<p>A2</p></div><div><p>B local</p></div>`);
-    expect(unmarkable).to.equal(0);
+    expect(flagged).to.equal(0);
   });
 
   it('does not duplicate a localized block that global moved', async () => {
-    const { html, unmarkable } = await merge({
+    const { html, flagged } = await merge({
       base: '<p>A</p><p>B</p><p>C</p>',
       source: '<p>B</p><p>A</p><p>C</p>',
       dest: '<p>A local</p><p>B</p><p>C</p>',
@@ -489,110 +491,110 @@ describe('smartMerge', () => {
     expect(html).to.not.include('<p>A</p>');
     expect(html.match(/A local/g)).to.have.length(1);
     expect(html).to.include('<p>B</p>');
-    expect(unmarkable).to.equal(0);
+    expect(flagged).to.equal(0);
   });
 
   it('applies a global insert next to a localized block', async () => {
-    const { html, unmarkable } = await merge({
+    const { html, flagged } = await merge({
       base: '<p>A</p><p>B</p><p>C</p>',
       source: '<p>A</p><p>X</p><p>B</p><p>C</p>',
       dest: '<p>A</p><p>B local</p><p>C</p>',
     });
     expect(html).to.equal('<div><p>A</p><p>X</p><p>B local</p><p>C</p></div>');
-    expect(unmarkable).to.equal(0);
+    expect(flagged).to.equal(0);
   });
 
   it('keeps both a local and a global insert at the same spot', async () => {
-    const { html, unmarkable } = await merge({
+    const { html, flagged } = await merge({
       base: '<p>A</p><p>C</p>',
       source: '<p>A</p><p>X</p><p>C</p>',
       dest: '<p>A</p><p>Y</p><p>C</p>',
     });
     expect(html).to.equal('<div><p>A</p><p>Y</p><p>X</p><p>C</p></div>');
-    expect(unmarkable).to.equal(0);
+    expect(flagged).to.equal(0);
   });
 
   it('applies non-conflicting global edits in a region with a conflict', async () => {
-    const { html, unmarkable } = await merge({
+    const { html, flagged } = await merge({
       base: '<p>A</p><p>B</p><p>C</p>',
       source: '<p>A2</p><p>B2</p><p>C</p>',
       dest: '<p>A local</p><p>B</p><p>C</p>',
     });
-    expect(html).to.equal('<div><da-diff-deleted data-mdast="ignore"><p>A2</p></da-diff-deleted><p da-diff-added="">A local</p><p>B2</p><p>C</p></div>');
-    expect(unmarkable).to.equal(0);
+    expect(html).to.equal('<div><p>A local</p><p>B2</p><p>C</p></div>');
+    expect(flagged).to.equal(0);
   });
 
   it('keeps destination blocks in a conflicted region and offers the upstream version beside them', async () => {
-    const { html, unmarkable, review } = await merge({
+    const { html, flagged, review } = await merge({
       base: '<p>A</p><p>B</p><p>C</p>',
       source: '<p>A2</p><p>X</p><p>B2</p><p>C</p>',
       dest: '<p>A local</p><p>B</p><p>C</p>',
     });
     expect(html).to.equal('<div><da-diff-deleted data-mdast="ignore"><p>A2</p><p>X</p><p>B2</p></da-diff-deleted><p da-diff-added="">A local</p><p da-diff-added="">B</p><p>C</p></div>');
-    expect(unmarkable).to.equal(0);
+    expect(flagged).to.equal(0);
     expect(review).to.be.true;
   });
 
   it('does not duplicate a global insert the destination already has', async () => {
-    const { html, unmarkable } = await merge({
+    const { html, flagged } = await merge({
       base: '<p>A</p><p>C</p>',
       source: '<p>A</p><p>X</p><p>C</p>',
       dest: '<p>A</p><p>X</p><p>Y</p><p>C</p>',
     });
     expect(html).to.equal('<div><p>A</p><p>X</p><p>Y</p><p>C</p></div>');
-    expect(unmarkable).to.equal(0);
+    expect(flagged).to.equal(0);
   });
 
   it('applies a new duplicate of a block the destination localized', async () => {
-    const { html, unmarkable } = await merge({
+    const { html, flagged } = await merge({
       base: '<p>A</p><p>B</p><p>C</p>',
       source: '<p>A</p><p>A</p><p>B</p><p>C</p>',
       dest: '<p>A local</p><p>B</p><p>C</p>',
     });
     expect(html).to.equal('<div><p>A local</p><p>A</p><p>B</p><p>C</p></div>');
-    expect(unmarkable).to.equal(0);
+    expect(flagged).to.equal(0);
   });
 
   it('keeps section boundaries when both sides added a section', async () => {
     const meta = (style) => `<div class="section-metadata"><div><div>style</div><div>${style}</div></div></div>`;
-    const { html, unmarkable } = await merge({
+    const { html, flagged } = await merge({
       base: '<p>A</p>',
       source: ['<p>A</p>', `<p>Global</p>${meta('dark')}`],
       dest: ['<p>A</p>', `<p>Local</p>${meta('light')}`],
     });
     expect(html).to.equal(`<div><p>A</p></div><div><p>Local</p>${meta('light')}</div><div><p>Global</p>${meta('dark')}</div>`);
-    expect(unmarkable).to.equal(0);
+    expect(flagged).to.equal(0);
   });
 
   it('keeps the destination order when upstream moved a section', async () => {
-    const { html, unmarkable } = await merge({
+    const { html, flagged } = await merge({
       base: ['<p>A</p>', '<p>B</p>'],
       source: ['<p>B</p>', '<p>A</p>'],
       dest: ['<p>A local</p>', '<p>B</p>'],
     });
     expect(html).to.equal('<div><p>A local</p></div><div><p>B</p></div>');
-    expect(unmarkable).to.equal(0);
+    expect(flagged).to.equal(0);
   });
 
   it('keeps section metadata with its section when both sides prepended a section', async () => {
     const meta = (style) => `<div class="section-metadata"><div><div>style</div><div>${style}</div></div></div>`;
-    const { html, unmarkable } = await merge({
+    const { html, flagged } = await merge({
       base: '<p>A</p>',
       source: [`<p>Global</p>${meta('dark')}`, '<p>A</p>'],
       dest: [`<p>Local</p>${meta('light')}`, '<p>A</p>'],
     });
     expect(html).to.equal(`<div><p>Local</p>${meta('light')}</div><div><p>Global</p>${meta('dark')}</div><div><p>A</p></div>`);
-    expect(unmarkable).to.equal(0);
+    expect(flagged).to.equal(0);
   });
 
   it('preserves a leading empty section in the destination', async () => {
-    const { html, unmarkable } = await merge({
+    const { html, flagged } = await merge({
       base: '<p>A</p>',
       source: '<p>A</p>',
       dest: ['', '<p>A</p>'],
     });
     expect(html).to.equal('<div></div><div><p>A</p></div>');
-    expect(unmarkable).to.equal(0);
+    expect(flagged).to.equal(0);
   });
 
   it('treats indentation inside code blocks as a change', async () => {
@@ -617,16 +619,15 @@ describe('smartMerge', () => {
       d.body.innerHTML = `<main>${sections}</main>`;
       return d;
     };
-    const { html, unmarkable, review } = await smartMerge({
+    const { html, flagged, review } = await smartMerge({
       site: 'site',
       config: {},
-      conflictPolicy: 'review',
       base: await hashes(doc('<div><p>A</p></div>')),
       source: doc('<div><p>G</p></div><div id="global"><p>A</p></div>'),
       dest: doc('<div><p>L</p></div><div id="local"><p>A</p></div>'),
     });
     expect(html).to.equal('<div><p>L</p></div><div id="local"><p>A</p></div>');
-    expect(unmarkable).to.have.length(1);
+    expect(flagged).to.equal(1);
     expect(review).to.be.false;
   });
 

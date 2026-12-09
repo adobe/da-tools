@@ -10,9 +10,7 @@
  * governing permissions and limitations under the License.
  */
 import { expect } from './test-utils.js';
-import { threeWayMerge as mergeWith } from '../src/index.js';
-
-const threeWayMerge = (params) => mergeWith({ conflictPolicy: 'review', ...params });
+import { threeWayMerge } from '../src/index.js';
 
 const toBlocks = (str) => (str ? str.split(' ') : [])
   .map((hash) => ({ hash, block: hash.startsWith('|') ? { isSection: true } : {} }));
@@ -28,12 +26,12 @@ const fromRecords = (records) => records.map(({ base, memo, card }) => {
 const run = ({
   base, source, dest, records,
 }) => {
-  const { blocks, unmarkable } = threeWayMerge({
+  const { blocks, flagged } = threeWayMerge({
     ...(records ? { records: toRecords(records) } : { base: base ? base.split(' ') : [] }),
     source: toBlocks(source),
     dest: toBlocks(dest),
   });
-  return { result: blocks.map(({ hash }) => hash).join(' '), unmarkable: unmarkable.length };
+  return { result: blocks.map(({ hash }) => hash).join(' '), flagged };
 };
 
 describe('threeWayMerge', () => {
@@ -42,18 +40,16 @@ describe('threeWayMerge', () => {
     ['keeps the destination when upstream is unchanged', 'A B C', 'A B C', 'L B', 'L B', 0],
     ['keeps identical changes without skips', 'A B C', 'A X C', 'A X C', 'A X C', 0],
     ['applies an upstream edit next to a local edit', 'A B C', 'A B2 C', 'L B C', 'L B2 C', 0],
-    ['offers upstream beside the local version when both edited a block', 'A B C', 'A G C', 'A L C', 'A G L C', 0],
     ['applies an upstream insert next to a localized block', 'A B C', 'A X B C', 'A L C', 'A X L C', 0],
     ['keeps both inserts at the same spot', 'A C', 'A X C', 'A Y C', 'A Y X C', 0],
     ['does not duplicate an insert the destination already has', 'A C', 'A X C', 'A X Y C', 'A X Y C', 0],
     ['applies a new duplicate of a localized block', 'A B C', 'A A B C', 'L B C', 'L A B C', 0],
     ['keeps a local deletion when upstream is unchanged', 'A B C', 'A B C', 'A C', 'A C', 0],
-    ['offers an upstream edit of a block the page deleted', 'A B C', 'A B2 C', 'A C', 'A B2 C', 0],
     ['applies an upstream deletion of an unchanged block', 'A B C', 'A C', 'A B C', 'A C', 0],
     ['keeps a local edit of a block upstream deleted', 'A B C', 'A C', 'A L C', 'A L C', 0],
     ['merges against an empty base', '', 'N', 'L', 'L N', 0],
     ['keeps a destination emptied on purpose', 'A B', 'A B', '', '', 0],
-    ['applies in-place upstream edits around a conflict', 'A B C', 'A2 B2 C', 'L B C', 'A2 L B2 C', 0],
+    ['applies in-place upstream edits around a conflict', 'A B C', 'A2 B2 C', 'L B C', 'L B2 C', 0],
     ['applies a new copy alongside a move both sides made', 'A B C', 'B A C A', 'B A C', 'B A C A', 0],
     ['keeps sections both sides added at the same spot', 'A', 'A | G', 'A | L', 'A | L | G', 0],
     ['does not duplicate a section both sides added', 'A', 'A | X', 'A | X | L', 'A | X | L', 0],
@@ -70,9 +66,9 @@ describe('threeWayMerge', () => {
     ['does not swap sections that only share blocks', '| A X | A Y', '| A Y | A Z', '| L X | A Y', '| L Y | A Z', 0],
   ];
 
-  cases.forEach(([name, base, source, dest, expected, unmarkable]) => {
+  cases.forEach(([name, base, source, dest, expected, flagged]) => {
     it(name, () => {
-      expect(run({ base, source, dest })).to.deep.equal({ result: expected, unmarkable });
+      expect(run({ base, source, dest })).to.deep.equal({ result: expected, flagged });
     });
   });
 
@@ -89,7 +85,7 @@ describe('threeWayMerge', () => {
 
   recordCases.forEach(([name, records, source, dest, expected]) => {
     it(name, () => {
-      expect(run({ records, source, dest })).to.deep.equal({ result: expected, unmarkable: 0 });
+      expect(run({ records, source, dest })).to.deep.equal({ result: expected, flagged: 0 });
     });
   });
 
@@ -99,38 +95,21 @@ describe('threeWayMerge', () => {
       'A W C', 'A U:- W G:- C', 0],
     ['applies an upstream insert next to a unit kept against upstream', 'A:L N:- B', 'A X N B', 'L B',
       'L X B', 'A:L X N:- B', 0],
-    ['applies an upstream insert and reports a change to a kept unit beside it', 'A:L N:- M:- B',
-      'A2 N X M B', 'L B', 'L X B', 'A:L N:- X M:- B', 1],
-    ['keeps and reports an insert it cannot tell apart from a change to a kept unit', 'A:L N:- M:- B',
-      'A2 X N M B', 'L B', 'L B', 'A:L N:- M:- B', 1],
+    ['applies an upstream insert and keeps a change to a kept unit beside it', 'A:L N:- M:- B',
+      'A2 N X M B', 'L B', 'L X B', 'A2:L N:- X M:- B', 1],
+    ['keeps an insert it cannot tell apart from a change to a kept unit', 'A:L N:- M:- B',
+      'A2 X N M B', 'L B', 'L B', 'A2:L X:- N:- M:- B', 1],
   ];
 
   insertCases.forEach(([name, records, source, dest, expected, recorded, kept]) => {
     it(name, () => {
-      const { blocks, records: next, keptLocal } = threeWayMerge({
+      const { blocks, records: next, skipped } = threeWayMerge({
         records: toRecords(records), source: toBlocks(source), dest: toBlocks(dest),
       });
       expect(blocks.map(({ hash }) => hash).join(' ')).to.equal(expected);
       expect(fromRecords(next)).to.equal(recorded);
-      expect(keptLocal).to.have.length(kept);
+      expect(skipped).to.equal(kept);
     });
-  });
-
-  it('reports what upstream has now for a kept change beside an applied insert', () => {
-    const { keptLocal } = threeWayMerge({
-      records: toRecords('A:L N:- M:- B'), source: toBlocks('A2 N X M B'), dest: toBlocks('L B'),
-    });
-    expect(keptLocal).to.deep.equal([{
-      records: toRecords('A:L N:- M:-'), upstream: ['A2', 'N', 'X', 'M'],
-    }]);
-  });
-
-  it('applies an upstream insert inside a kept range with keptPolicy mark', () => {
-    const { blocks, review } = threeWayMerge({
-      records: toRecords('A U:- G:- C'), source: toBlocks('A U W G C'), dest: toBlocks('A C'), keptPolicy: 'mark',
-    });
-    expect(blocks.map(({ hash }) => hash).join(' ')).to.equal('A W C');
-    expect(review).to.equal(0);
   });
 
   const sectioned = (str) => str.split(' ')
@@ -156,7 +135,7 @@ describe('threeWayMerge', () => {
     expect(fromRecords(first.records)).to.equal('A B C D');
     const second = threeWayMerge({ records: first.records, source: toBlocks('B2 C D A'), dest: first.blocks });
     expect(second.blocks.map(({ hash }) => hash).join(' ')).to.equal('L B2 C D');
-    expect(second.unmarkable).to.deep.equal([]);
+    expect(second.flagged).to.equal(0);
   });
 
   it('keeps local content in its section on rollouts after tidying away an upstream section', () => {
@@ -184,41 +163,38 @@ describe('threeWayMerge', () => {
 describe('threeWayMerge conflict reporting', () => {
   const report = ({ base, source, dest }) => {
     const {
-      blocks, unmarkable, review, removedUpstream, reordered,
+      blocks, flagged, review, skipped, removedUpstream, reordered,
     } = threeWayMerge({ base: base.split(' '), source: toBlocks(source), dest: toBlocks(dest) });
     const result = blocks.map(({ hash, mark }) => (mark ? `${hash}[${mark}]` : hash)).join(' ');
     return {
-      result, unmarkable: unmarkable.length, review, removedUpstream, reordered,
+      result, flagged, review, skipped, removedUpstream, reordered,
     };
   };
-  const counts = (unmarkable, review, removedUpstream = 0, reordered = false) => ({
-    unmarkable, review, removedUpstream, reordered,
+  const counts = (flagged, review, removedUpstream = 0, reordered = false, skipped = 0) => ({
+    flagged, review, skipped, removedUpstream, reordered,
   });
 
   const cases = [
-    ['marks both sides when both edited a block', 'A B C', 'A G C', 'A L C', 'A G[upstream] L[local] C', counts(0, 1)],
-    ['offers an upstream edit of a block the page deleted', 'A B C', 'A B2 C', 'A C', 'A B2[upstream] C', counts(0, 1)],
-    ['marks the local block and reports when upstream deleted a block the page edited', 'A B C', 'A C', 'A L C', 'A L[local] C', counts(0, 1, 1)],
-    ['marks a removed edited block when upstream also edits another block', 'A B C D', 'A C D2', 'A L C D', 'A L[local] C D2', counts(0, 1, 1)],
-    ['marks the local copy and applies the insert when upstream moved and edited a block the page edited', 'A X B C', 'A B C X2', 'A Xl B C', 'A Xl[local] B C X2', counts(0, 1, 1)],
-    ['marks the local copy when upstream removed one of two identical blocks', 'A B B C', 'A B C', 'A B Bl C', 'A B Bl[local] C', counts(0, 1, 1)],
+    ['keeps a removed edited block when upstream also edits another block', 'A B C D', 'A C D2', 'A L C D', 'A L C D2', counts(0, 0, 1, false, 1)],
+    ['marks the local copy and applies the insert when upstream moved and edited a block the page edited', 'A X B C', 'A B C X2', 'A Xl B C', 'A Xl[local] B C X2', counts(0, 1)],
+    ['marks the local copy when upstream removed one of two identical blocks', 'A B B C', 'A B C', 'A B Bl C', 'A B Bl[local] C', counts(0, 1)],
     ['offers upstream beside the page when its change covers more than the page changed', 'A B C', 'A2 Y B C', 'L B C', 'A2[upstream] Y[upstream] L[local] B C', counts(0, 1)],
     ['offers only new upstream blocks when the page deleted the rest of the change', '| H A B', '| H A Y B', '| H', '| H Y[upstream]', counts(0, 1)],
     ['offers upstream additions to sections the page removed beside the page\'s block', 'A | | B', 'A | Y Z | B', 'A Bl', 'A Y[upstream] Z[upstream] Bl[local]', counts(0, 1)],
     ['offers an upstream addition at the end of a section the page removed', '|1 A |2 B |3 C', '|1 A |2 B N |3 C', '|1 A |3 C', '|1 A N[upstream] |3 C', counts(0, 1)],
     ['offers an upstream addition to the last section when the page removed it', '|1 A |2', '|1 A |2 N', '|1 A', '|1 A N[upstream]', counts(0, 1)],
     ['offers an upstream addition inside a section the page removed', '|1 A |2 B C |3 D', '|1 A |2 B N C |3 D', '|1 A |3 D', '|1 A N[upstream] |3 D', counts(0, 1)],
-    ['marks the page\'s blocks when upstream deleted a section the page edited', '|1 A |2 B C', '|1 A', '|1 A |2 Bl C', '|1 A |2 Bl[local] C[local]', counts(0, 1, 1)],
-    ['marks the page\'s blocks when upstream deleted a middle section the page edited', '| A | B C | D', '| A | D', '| A | Bl C | D', '| A | Bl[local] C[local] | D', counts(0, 1, 1)],
+    ['marks the page\'s blocks when upstream deleted a section the page edited', '|1 A |2 B C', '|1 A', '|1 A |2 Bl C', '|1 A |2 Bl[local] C[local]', counts(0, 1)],
+    ['marks the page\'s blocks when upstream deleted a middle section the page edited', '| A | B C | D', '| A | D', '| A | Bl C | D', '| A | Bl[local] C[local] | D', counts(0, 1)],
     ['keeps the page when new upstream blocks would land before its first section', '|1 A B |2 C', '|1 A Y B |2 C', '|2 C', '|2 C', counts(1, 0)],
-    ['skips without markers when upstream\'s change adds a section break', 'A B C', 'A | B2 C', 'A Bl C', 'A Bl C', counts(1, 0)],
-    ['skips without markers when upstream\'s change removes a section break', 'A | B C', 'A B2 C', 'A | Bl C', 'A | Bl C', counts(1, 0)],
+    ['keeps the page without markers when upstream\'s change adds a section break', 'A B C', 'A | B2 C', 'A Bl C', 'A Bl C', counts(1, 0)],
+    ['keeps the page without markers when upstream\'s change removes a section break', 'A | B C', 'A B2 C', 'A | Bl C', 'A | Bl C', counts(1, 0)],
     ['applies an upstream addition after a removed block that kept its section', 'A B C', 'A B N C', 'A C', 'A N C', counts(0, 0)],
     ['applies an upstream addition before a block the page kept from a removed section', '|1 A |2 B C', '|1 A |2 B N C', '|1 A C', '|1 A N C', counts(0, 0)],
     ['applies an upstream addition after a section the page replaced', '|1 A |2 B', '|1 A |2 B N', '|1 A |3 X Y', '|1 A |3 X Y N', counts(0, 0)],
     ['applies an upstream addition after a block the page removed at the end of a section', '|1 A B |2 C', '|1 A B N |2 C', '|1 A |2 C', '|1 A N |2 C', counts(0, 0)],
     ['applies an upstream new section after a section the page removed', '|1 A |2 B', '|1 A |2 B |3 N', '|1 A', '|1 A |3 N', counts(0, 0)],
-    ['skips both sides inserting at one spot with a section break', 'A B', 'A Y | Z B', 'A N B', 'A N B', counts(1, 0)],
+    ['keeps the page when both sides insert at one spot with a section break', 'A B', 'A Y | Z B', 'A N B', 'A N B', counts(1, 0)],
     ['applies a move of a block the page left in place without reporting it', 'A B C', 'C A B', 'A Bl C', 'C A Bl', counts(0, 0)],
     ['reports a reorder it could not apply to an edited block', 'A B C', 'C A B', 'A B Cl', 'A B Cl', counts(0, 0, 0, true)],
     ['reports a section reorder it could not apply', '| A | B', '| B | A', '| Al | B', '| Al | B', counts(0, 0, 0, true)],
@@ -285,12 +261,12 @@ describe('threeWayMerge conflict reporting', () => {
       records: [...preserved, ...first.records.slice(1)], source, dest: resolved,
     });
     expect(second.review).to.equal(0);
-    expect(second.keptLocal).to.deep.equal([]);
+    expect(second.skipped).to.equal(0);
   });
 });
 
-['review', 'keep-local'].forEach((conflictPolicy) => describe(`threeWayMerge invariants (seeded random, ${conflictPolicy})`, () => {
-  const merge = (params) => mergeWith({ conflictPolicy, ...params });
+describe('threeWayMerge invariants (seeded random)', () => {
+  const merge = threeWayMerge;
   const rng = (seed) => {
     let state = seed % 2147483647;
     return () => {
@@ -364,9 +340,9 @@ describe('threeWayMerge conflict reporting', () => {
       const source = mutate(base, 's');
       const dest = mutate(base, 'd');
       const {
-        blocks, unmarkable, review, skipped: kept,
+        blocks, flagged, review, skipped: kept,
       } = merge({ base, source: toBlocks(source.join(' ')), dest: toBlocks(dest.join(' ')) });
-      const skipped = unmarkable.length + kept;
+      const skipped = flagged + kept;
       const result = localKept(blocks);
       const label = `base=${base} source=${source} dest=${dest} result=${result} skipped=${skipped}`;
       const same = (a, b) => a.join() === b.join();
@@ -406,7 +382,7 @@ describe('threeWayMerge conflict reporting', () => {
       expect(content(second), label).to.deep.equal(content(first));
       expect(second.review, label).to.equal(0);
       expect(second.skipped, label).to.equal(0);
-      expect(second.unmarkable.length, label).to.equal(first.unmarkable.length);
+      expect(second.flagged, label).to.equal(0);
     }
   });
 
@@ -430,4 +406,4 @@ describe('threeWayMerge conflict reporting', () => {
       });
     }
   });
-}));
+});

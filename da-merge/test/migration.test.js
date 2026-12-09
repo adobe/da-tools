@@ -45,7 +45,7 @@ const groupsOf = (html) => v2Merge.diffSummary(html).groups;
 
 const rec = (base, memo = base, version = '') => ({ base, memo, version: base ? version : '' });
 const copy = (options) => v2Merge.applyCopy({
-  path: PATH, ...hashing, conflictPolicy: 'review', ...options,
+  path: PATH, ...hashing, ...options,
 });
 const smart = (source, target, options = {}) => copy({
   source: page(source), target, behavior: 'smart-overwrite', sourceVersion: 'v2', ...options,
@@ -99,7 +99,7 @@ describe('migration from legacy rows', () => {
     it('marks a card with no base content, since the records reference no version', async () => {
       const target = page(edit(['Paragraph A', 'Paragraph A local']), [rolloutBase()]);
       const calls = [];
-      const result = await smart(edit(['Paragraph A', 'Paragraph A upstream']), target, {
+      const result = await smart(edit(['<p>Paragraph A</p>', `<p>Paragraph A upstream</p>${X}`]), target, {
         loadVersionHtml: async (id) => calls.push(id),
       });
       expect(groupsOf(result.html).map(({ reason }) => reason)).to.deep.equal([REASON.bothChanged]);
@@ -107,7 +107,7 @@ describe('migration from legacy rows', () => {
       expect(calls).to.deep.equal([]);
       expect(result.html).to.not.include('da-diff-base');
       const records = inherited(H.base, 'v2');
-      const pending = { g1: { span: [rec(H.PA)], proposal: [H.PA2], version: 'v2' } };
+      const pending = { g1: { span: [rec(H.PA)], proposal: [H.PA2, H.X], version: 'v2' } };
       expect(rowsOf(result.html)).to.deep.equal([
         stateRow([...records.slice(0, 2), { group: 'g1' }, ...records.slice(3)], pending),
       ]);
@@ -198,13 +198,10 @@ describe('migration from legacy rows', () => {
       expect(rowsOf(migrated.html).map(([key]) => key)).to.deep.equal(['syncstate']);
       const changed = edit(['<p>Paragraph B</p>', '<p>Paragraph X2</p><p>Paragraph B</p>'], ...closingC2());
       const skipped = await smart(changed, migrated.html, { sourceVersion: 'v3' });
-      expect(skipped.html).to.equal(null);
-      expect(skipped.report.outcome).to.equal(OUTCOME.incomplete);
-      expect(skipped.report.keptLocal)
-        .to.deep.equal([{ records: [rec(H.X, null, 'v2')], upstream: [H.X2] }]);
-      const marked = await smart(changed, migrated.html, { sourceVersion: 'v3', keptPolicy: 'mark' });
-      expect(groupsOf(marked.html).map(({ reason }) => reason))
-        .to.deep.equal([REASON.previouslyKeptLocal]);
+      expect(skipped.report.outcome).to.equal(OUTCOME.written);
+      expect(skipped.report.counts.skipped).to.equal(1);
+      expect(paragraphs(skipped.html)).to.deep.equal(paragraphs(migrated.html));
+      expect(stateOf(skipped.html).records).to.deep.include(rec(H.X2, null, 'v3'));
     });
 
     it('keeps hashes that match no upstream unit on every write, pruned of the converted ones', async () => {
@@ -435,7 +432,7 @@ describe('migration from legacy rows', () => {
       `<da-diff-deleted data-mdast="ignore"${group} data-diff-side="source" data-diff-kind="changed"><p>Paragraph A upstream</p></da-diff-deleted><p da-diff-added=""${group} data-diff-side="local" data-diff-kind="changed">Paragraph A local</p>`,
     ]);
 
-    it('keeps an open card on a page with rolloutbase, and offers it again until it is resolved', async () => {
+    it('keeps an open card on a page with rolloutbase, and keeps its local side once it is resolved', async () => {
       const target = page(card(), [rolloutBase()]);
       const source = edit(['Paragraph A', 'Paragraph A upstream'], ...closingC2());
       const result = await smart(source, target);
@@ -449,7 +446,9 @@ describe('migration from legacy rows', () => {
       expect(v2Merge.commitReviewHtml(resolved, hashing))
         .to.deep.equal({ committed: [], pending: [], html: null });
       const next = await smart(source, resolved);
-      expect(groupsOf(next.html).map(({ reason }) => reason)).to.deep.equal([REASON.bothChanged]);
+      expect(groupsOf(next.html)).to.deep.equal([]);
+      expect(next.report.counts.skipped).to.equal(1);
+      expect(paragraphs(next.html)).to.include('Paragraph A local');
     });
 
     it('rebuilds open markup as a first review on a page without records', async () => {
@@ -551,26 +550,22 @@ describe('migration from legacy rows', () => {
       expect(paragraphs(next.html)).to.deep.equal(['Paragraph A', 'Paragraph B', 'Local note', 'Closing C2']);
     });
 
-    it('offers a card again when an old editor resolved it on a page with a sync state, with its rejection recorded', async () => {
+    it('keeps the local side when an old editor resolved a card on a page with a sync state, with its rejection recorded', async () => {
       const synced = await smart(F, page(F), { sourceVersion: 'v1' });
       const target = synced.html.replace('Paragraph A', 'Paragraph A local');
-      const source = edit(['Paragraph A', 'Paragraph A upstream']);
+      const source = edit(['<p>Paragraph A</p>', `<p>Paragraph A upstream</p>${X}`]);
       const card = await smart(source, target);
       const resolved = v2Merge.resolveHtml(card.html, 'g1', CHOICE.mine, hashing)
         .replace('<div class="da-metadata">', `<div class="da-metadata"><div><div>acceptedHashes</div><div>${H.rPAL}</div></div><div><div>rejectedHashes</div><div>${H.rPA2}</div></div>`);
       expect(rowsOf(resolved).map(([key]) => key)).to.deep.equal(['acceptedHashes', 'rejectedHashes', 'syncstate']);
       const next = await smart(source, resolved);
-      expect(groupsOf(next.html).map(({ reason }) => reason)).to.deep.equal([REASON.bothChanged]);
+      expect(groupsOf(next.html)).to.deep.equal([]);
+      expect(next.report.counts.skipped).to.equal(1);
       expect(rowsOf(next.html).map(([key]) => key)).to.deep.equal(['syncstate']);
-      expect(groupsOf(next.html).map(({ kinds }) => kinds)).to.deep.equal([['removed']]);
-      expect(stateOf(next.html).pending.g1).to.deep.equal({
-        span: [rec(H.PA2, null, 'v2'), rec(H.PA, H.PA, 'v1')], proposal: [H.PA2], version: 'v2',
-      });
-      const kept = v2Merge.resolveHtml(next.html, 'g1', CHOICE.mine, hashing);
-      const committed = v2Merge.commitReviewHtml(kept, hashing);
-      expect(committed.committed).to.deep.equal(['g1']);
-      expect(stateOf(committed.html).records[2]).to.deep.equal(rec(H.PA2, H.PAL, 'v2'));
-      const again = await smart(source, committed.html);
+      expect(paragraphs(next.html)).to.deep.equal(paragraphs(resolved));
+      expect(stateOf(next.html).records.slice(2, 4))
+        .to.deep.equal([rec(H.PA2, H.PAL, 'v2'), rec(H.X, null, 'v2')]);
+      const again = await smart(source, next.html);
       expect(again.html).to.equal(null);
     });
   });

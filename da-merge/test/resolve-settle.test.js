@@ -26,7 +26,7 @@ const page = (main, metadata = {}) => `<body><header></header><main><div>${main}
 }<footer></footer></body>`;
 
 const copy = (options) => v2Merge.applyCopy({
-  path: PATH, site, config, recordBaseline: true, conflictPolicy: 'review', ...options,
+  path: PATH, site, config, recordBaseline: true, ...options,
 });
 
 const hasMarkup = (html) => !!v2Merge.parse(html).querySelector(`${LOC_MARKERS}, da-diff-base`);
@@ -113,39 +113,22 @@ describe('resolve, then copy again', () => {
     });
   });
 
-  it('keeps a list kept against upstream when upstream changes it again, or marks it', async () => {
+  it('keeps a list kept against upstream when upstream changes it again', async () => {
     const { source, target } = CASES['list items'];
     const first = await copy({ source, target, behavior: 'smart-overwrite' });
     const resolved = resolveEach(first.html, CHOICE.mine);
     const changed = source.replace('<li>Upstream item</li>', '<li>Upstream item</li><li>Another</li>');
     const next = await copy({ source: changed, target: resolved, behavior: 'smart-overwrite' });
-    expect(next.html).to.equal(null);
-    expect(next.report.outcome).to.equal('incomplete');
-    expect(next.report.keptLocal).to.have.length(1);
-    const marked = await copy({
-      source: changed, target: resolved, behavior: 'smart-overwrite', keptPolicy: 'mark',
-    });
-    expect(marked.report.groups.map(({ reason }) => reason)).to.deep.equal(['previously-kept-local']);
-    expect(textOf(marked.html)).to.include('Another');
-    const settled = resolveEach(marked.html, CHOICE.mine);
-    const again = await copy({ source: changed, target: settled, behavior: 'smart-overwrite' });
+    expect(next.report.outcome).to.equal('written');
+    expect(next.report.counts.skipped).to.equal(1);
+    expect(textOf(next.html)).to.equal(textOf(resolved));
+    const again = await copy({ source: changed, target: next.html, behavior: 'smart-overwrite' });
     expect(again.report.outcome).to.equal('unchanged');
-  });
-
-  it('offers a rejected list item again when the page has it', async () => {
-    const { source, target } = CASES['list items'];
-    const first = await copy({ source, target, behavior: 'smart-overwrite' });
-    const resolved = resolveEach(first.html, CHOICE.mine).replace('<li>Local item</li>', '<li>Local item</li><li>Upstream item</li>');
-    const changed = source.replace('<li>Upstream item</li>', '<li>Upstream item</li><li>Another</li>');
-    const next = await copy({ source: changed, target: resolved, behavior: 'smart-overwrite' });
-    const upstreamSide = [...v2Merge.parse(next.html).querySelectorAll('da-diff-deleted')]
-      .map((el) => el.textContent).join();
-    expect(upstreamSide).to.include('Upstream item');
   });
 
   it('settles a smart-overwrite conflict for every choice', async () => {
     const base = page('<p>A</p><p>B</p><p>C</p>');
-    const source = page('<p>A</p><p>B upstream</p><p>C</p>');
+    const source = page('<p>A</p><p>B upstream</p><p>Y</p><p>C</p>');
     const target = page('<p>A</p><p>B local</p><p>C</p>', { rolloutbase: await baseOf(base) });
     await Promise.all(Object.values(CHOICE).map(async (choice) => {
       const first = await copy({ source, target, behavior: 'smart-overwrite', baselineHtml: base });
@@ -159,7 +142,7 @@ describe('resolve, then copy again', () => {
 
   it('keeps an hlx.page link out of a page the author emptied, until it has no records', async () => {
     const base = page('<p>A</p><p>B</p>');
-    const source = page('<p>A</p><p>B <a href="https://main--site--org.hlx.page/x">new</a></p>');
+    const source = page('<p>A</p><p>B <a href="https://main--site--org.hlx.page/x">new</a></p><p>Y</p>');
     const target = page('<p>A</p><p>B local</p>', { rolloutbase: await baseOf(base) });
     const first = await copy({ source, target, behavior: 'smart-overwrite' });
     expect(first.html).to.include('hlx.page');

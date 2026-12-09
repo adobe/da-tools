@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 import {
-  expect, mergeEngine, rawMerge, dom, sortAttributes, withoutGroups,
+  expect, mergeEngine, rawMerge, dom, withoutGroups,
 } from './test-utils.js';
 import MergeEngine, {
   removeLocTags, formatRolloutBase, getElementMetadata, DA_METADATA_SELECTOR,
@@ -32,7 +32,7 @@ const mainOf = (html, engine = mergeEngine) => doc(html, engine).querySelector('
 const metadataOf = (html) => getElementMetadata(doc(html).querySelector(DA_METADATA_SELECTOR));
 
 const copy = (options, engine = mergeEngine) => engine.applyCopy({
-  path: PATH, site, config, conflictPolicy: 'review', ...options,
+  path: PATH, site, config, ...options,
 });
 
 const marker = (el) => ({
@@ -138,16 +138,15 @@ describe('grouped diff markup', () => {
       dest: toDoc(dest),
       site,
       config,
-      conflictPolicy: 'review',
       loadVersionDoc: withBase ? async () => toDoc(base) : null,
     });
-    return { ...result, found: markers(result.html), unmarkable: result.unmarkable.length };
+    return { ...result, found: markers(result.html) };
   };
 
-  it('offers both sides when both edited the same unit', async () => {
-    const { found, unmarkable, review } = await smartMarkers({
+  it('offers both sides when the source change covers more than the page changed', async () => {
+    const { found, flagged, review } = await smartMarkers({
       base: '<div><p>A</p><p>B</p><p>C</p></div>',
-      source: '<div><p>A</p><p>G</p><p>C</p></div>',
+      source: '<div><p>A</p><p>G</p><p>Y</p><p>C</p></div>',
       dest: '<div><p>A</p><p>L</p><p>C</p></div>',
     });
     expect(found).to.deep.equal([
@@ -158,21 +157,21 @@ describe('grouped diff markup', () => {
         group: 'g1', side: 'local', kind: 'changed', reason: null,
       },
     ]);
-    expect(unmarkable).to.equal(0);
+    expect(flagged).to.equal(0);
     expect(review).to.equal(true);
   });
 
   it('marks a local unit that the source removed as a local-only group of kind removed', async () => {
-    const { found, unmarkable, removedUpstream } = await smartMarkers({
-      base: '<div><p>A</p><p>B</p><p>C</p></div>',
-      source: '<div><p>A</p><p>C</p></div>',
-      dest: '<div><p>A</p><p>L</p><p>C</p></div>',
+    const { found, flagged, removedUpstream } = await smartMarkers({
+      base: '<div><p>A</p><p>B</p><p>B</p><p>C</p></div>',
+      source: '<div><p>A</p><p>B</p><p>C</p></div>',
+      dest: '<div><p>A</p><p>B</p><p>L</p><p>C</p></div>',
     });
     expect(found).to.deep.equal([{
       group: 'g1', side: 'local', kind: 'removed', reason: 'both-changed',
     }]);
-    expect(unmarkable).to.equal(0);
-    expect(removedUpstream).to.equal(1);
+    expect(flagged).to.equal(0);
+    expect(removedUpstream).to.equal(0);
   });
 
   it('writes the reason on one marker of a group with several local units', async () => {
@@ -206,42 +205,34 @@ describe('grouped diff markup', () => {
     expect(html).to.include('<da-diff-base data-mdast="ignore" data-diff-group="g2"><p>C</p></da-diff-base>');
   });
 
-  it('gives each section its own group when the page added a section break inside a conflict', async () => {
-    const { html, unmarkable, review } = await smartMarkers({
+  it('keeps the page when it added a section break between units both sides edited', async () => {
+    const dest = '<div><p>A</p><p>B mine</p></div><div><p>C mine</p></div>';
+    const {
+      html, flagged, review, skipped,
+    } = await smartMarkers({
       base: '<div><p>A</p><p>B</p><p>C</p></div>',
       source: '<div><p>A</p><p>B up</p><p>C up</p></div>',
-      dest: '<div><p>A</p><p>B mine</p></div><div><p>C mine</p></div>',
-      withBase: true,
+      dest,
     });
-    const group = (id, from, up, mine) => `<da-diff-base data-mdast="ignore" data-diff-group="${id}"><p>${from}</p></da-diff-base>`
-      + `<da-diff-deleted data-mdast="ignore" data-diff-group="${id}" data-diff-side="source" data-diff-kind="changed" data-diff-reason="both-changed"><p>${up}</p></da-diff-deleted>`
-      + `<p da-diff-added="" data-diff-group="${id}" data-diff-kind="changed" data-diff-side="local">${mine}</p>`;
-    expect(sortAttributes(html)).to.equal(sortAttributes(`<div><p>A</p>${group('g1', 'B', 'B up', 'B mine')}</div><div>${group('g2', 'C', 'C up', 'C mine')}</div>`));
-    expect(sectionsPerGroup(html)).to.deep.equal([1, 1]);
-    expect(unmarkable).to.equal(0);
-    expect(review).to.equal(true);
+    expect(html).to.equal(dest);
+    expect(skipped).to.equal(2);
+    expect(flagged).to.equal(0);
+    expect(review).to.equal(false);
   });
 
-  it('keeps a page unit next to a page-added section break unmarked when the source did not change it', async () => {
-    const { html, found } = await smartMarkers({
-      base: '<div><p>A</p><p>B</p><p>C</p></div>',
-      source: '<div><p>A</p><p>B up</p><p>C</p></div>',
-      dest: '<div><p>A</p><p>B mine</p></div><div><p>C mine</p></div>',
-    });
-    expect(found.map(({ group, side }) => `${group}:${side}`)).to.deep.equal(['g1:source', 'g1:local']);
-    expect(withoutGroups(html)).to.equal('<div><p>A</p><da-diff-deleted data-mdast="ignore"><p>B up</p></da-diff-deleted><p da-diff-added="">B mine</p></div><div><p>C mine</p></div>');
-  });
-
-  it('keeps the page and reports it as unmarkable when a conflict around a page-added section break cannot be split', async () => {
+  it('keeps the page when a conflict around a page-added section break cannot be split', async () => {
     const dest = '<div><p>A</p><p>B mine</p></div><div><p>C mine</p></div>';
-    const { html, found, unmarkable } = await smartMarkers({
+    const {
+      html, found, flagged, skipped,
+    } = await smartMarkers({
       base: '<div><p>A</p><p>B</p><p>C</p></div>',
       source: '<div><p>A</p><p>X</p></div>',
       dest,
     });
     expect(found).to.deep.equal([]);
     expect(html).to.equal(dest);
-    expect(unmarkable).to.equal(1);
+    expect(flagged).to.equal(0);
+    expect(skipped).to.equal(1);
   });
 
   it('offers only the units new to the page as a source-only group of kind added', async () => {
@@ -277,37 +268,26 @@ describe('grouped diff markup', () => {
     expect(withoutGroups(html)).to.equal('<div><p>A</p></div><div><p da-diff-added="">B local</p><p da-diff-added="">C</p></div>');
   });
 
-  it('offers a source edit of a unit the page deleted as a source-only group', async () => {
-    const { html, found, unmarkable } = await smartMarkers({
-      base: '<div><p>A</p><p>B</p><p>C</p></div>',
-      source: '<div><p>A</p><p>B2</p><p>C</p></div>',
-      dest: '<div><p>A</p><p>C</p></div>',
-    });
-    expect(found.map(({ side, kind }) => `${side}:${kind}`)).to.deep.equal(['source:added']);
-    expect(withoutGroups(html)).to.equal('<div><p>A</p><da-diff-deleted data-mdast="ignore"><p>B2</p></da-diff-deleted><p>C</p></div>');
-    expect(unmarkable).to.equal(0);
-  });
-
-  it('keeps the page and reports it as unmarkable when the source change adds a section break', async () => {
-    const { html, found, unmarkable } = await smartMarkers({
+  it('keeps the page and reports it once when the source change adds a section break', async () => {
+    const { html, found, flagged } = await smartMarkers({
       base: '<div><p>A</p><p>B</p><p>C</p></div>',
       source: '<div><p>A</p></div><div><p>B2</p><p>C</p></div>',
       dest: '<div><p>A</p><p>B local</p><p>C</p></div>',
     });
     expect(found).to.deep.equal([]);
     expect(html).to.equal('<div><p>A</p><p>B local</p><p>C</p></div>');
-    expect(unmarkable).to.equal(1);
+    expect(flagged).to.equal(1);
   });
 
-  it('keeps the page and reports it as unmarkable when both inserted at one spot and one holds a section break', async () => {
-    const { html, found, unmarkable } = await smartMarkers({
+  it('keeps the page and reports it once when both inserted at one spot and one holds a section break', async () => {
+    const { html, found, flagged } = await smartMarkers({
       base: '<div><p>A</p><p>B</p></div>',
       source: '<div><p>A</p><p>Y</p></div><div><p>Z</p><p>B</p></div>',
       dest: '<div><p>A</p><p>N</p><p>B</p></div>',
     });
     expect(found).to.deep.equal([]);
     expect(html).to.equal('<div><p>A</p><p>N</p><p>B</p></div>');
-    expect(unmarkable).to.equal(1);
+    expect(flagged).to.equal(1);
   });
 
   it('writes the base content of a conflict from the version its records reference', async () => {
@@ -364,7 +344,7 @@ describe('smartRollout with open markup', () => {
     expect(out.querySelector('da-diff-deleted').textContent).to.equal('A3');
     expect(out.querySelector('[da-diff-added]').textContent).to.equal('A local');
     expect(out.querySelector('main > div').lastElementChild.outerHTML).to.equal('<p>B2</p>');
-    expect(result.unmarkable).to.deep.equal([]);
+    expect(result.flagged).to.equal(0);
   });
 
   it('clears an open group when the source now matches its local side', async () => {
@@ -377,7 +357,7 @@ describe('smartRollout with open markup', () => {
       config,
     });
     expect(result.html).to.equal('<div><p>A local</p><p>B2</p></div>');
-    expect(result.unmarkable).to.deep.equal([]);
+    expect(result.flagged).to.equal(0);
   });
 
   describe('open groups inside a list', () => {
@@ -400,7 +380,7 @@ describe('smartRollout with open markup', () => {
       const results = await Promise.all(added.map((item) => rollout(`<ul><li>A</li><li>B</li>${item}</ul>`, '<ul><li>A2</li><li>B</li></ul>')));
       results.forEach((result, idx) => {
         expect(result.html).to.equal(`<div><ul><li>A2</li><li>B</li>${added[idx]}</ul></div>`);
-        expect(result.unmarkable).to.deep.equal([]);
+        expect(result.flagged).to.equal(0);
       });
     });
 
@@ -408,14 +388,14 @@ describe('smartRollout with open markup', () => {
       const open = '<da-diff-deleted data-mdast="ignore" data-diff-group="g1" data-diff-side="source" data-diff-kind="changed"><li>B</li></da-diff-deleted><li da-diff-added="" data-diff-group="g1" data-diff-side="local" data-diff-kind="changed">B local</li>';
       const result = await rollout(`<ul><li>A</li>${open}</ul>`, '<ul><li>A2</li><li>B2</li></ul>');
       expect(result.html).to.equal(`<div><ul><li>A2</li>${open}</ul></div>`);
-      expect(result.unmarkable).to.have.length(1);
+      expect(result.flagged).to.equal(0);
     });
 
     it('keeps the list when its open markup does not match the baseline', async () => {
       const dest = '<ul><li>A</li><li>C</li><li><da-diff-added>Local</da-diff-added></li></ul>';
       const result = await rollout(dest, '<ul><li>A2</li><li>B</li></ul>');
       expect(result.html).to.equal(`<div>${dest}</div>`);
-      expect(result.unmarkable).to.have.length(1);
+      expect(result.flagged).to.equal(0);
     });
   });
 
@@ -797,7 +777,7 @@ describe('applyCopy', () => {
       expect(mainOf(result.html)).to.equal('<div><p>A local</p><p>B2</p></div>');
       expect(result.report.outcome).to.equal('written');
       expect(result.report.counts).to.deep.equal({
-        applied: 1, localUnits: 1, skipped: 0, keptLocal: 0, needsReview: 0, unmarkable: 0,
+        applied: 1, localUnits: 1, skipped: 0, needsReview: 0,
       });
     });
 
