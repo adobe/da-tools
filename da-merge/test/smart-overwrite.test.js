@@ -11,8 +11,9 @@
  */
 import { expect, mergeEngine, sortAttributes } from './test-utils.js';
 import {
-  getRolloutBase, formatRolloutBase, isEmptyMain, countLocalBlocks, withBaselineRow,
+  getRolloutBase, formatRolloutBase, isEmptyMain, countLocalBlocks, withSyncStateRow,
   readMetadata, getElementMetadata, DA_METADATA_SELECTOR, ROLLOUT_BASE_KEY, ROLLOUT_ORDER_KEY,
+  SYNC_STATE_KEY,
 } from '../src/index.js';
 
 const { smartRollout, getSectionedMain, getBlockHashes } = mergeEngine;
@@ -67,13 +68,14 @@ describe('smart-overwrite helpers', () => {
     expect(countLocalBlocks(['a', 'b', 'b'], ['b', 'c', 'b', 'b'])).to.equal(2);
   });
 
-  it('writes a new rolloutbase and drops the recorded order', () => {
+  it('writes a new sync state and drops the legacy baseline and the recorded order', () => {
     const doc = page('<div><p>A</p></div>', { [ROLLOUT_BASE_KEY]: 'old', [ROLLOUT_ORDER_KEY]: 'order', keep: 'me' });
-    const html = withBaselineRow(doc, `${PATH}|abcdef012345`);
+    const html = withSyncStateRow(doc, `1|${PATH}||abcdef012345|`);
     const metadata = getElementMetadata(
       mergeEngine.parse(html).querySelector(DA_METADATA_SELECTOR),
     );
-    expect(metadata[ROLLOUT_BASE_KEY].content.textContent).to.equal(`${PATH}|abcdef012345`);
+    expect(metadata[SYNC_STATE_KEY].content.textContent).to.equal(`1|${PATH}||abcdef012345|`);
+    expect(metadata[ROLLOUT_BASE_KEY]).to.equal(undefined);
     expect(metadata[ROLLOUT_ORDER_KEY]).to.equal(undefined);
     expect(metadata.keep.text).to.equal('me');
   });
@@ -84,7 +86,6 @@ describe('smartRollout', () => {
     const source = page('<div><p>A</p><p>B</p></div>');
     const result = await rollout(source, null);
     expect(result.html).to.equal('<div><p>A</p><p>B</p></div>');
-    expect(result.skipped).to.equal(0);
     expect(result.sourceHashes).to.deep.equal(await hashesOf(source));
   });
 

@@ -13,43 +13,9 @@
  * Block-level three-way merge (diff3 style) used by the smart-overwrite rollout.
  * See README.md for the conflict rules and docs/rollout-smart-overwrite.md for the rest.
  */
-
-function tableMatches(a, b) {
-  const table = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0));
-  for (let i = a.length - 1; i >= 0; i -= 1) {
-    for (let j = b.length - 1; j >= 0; j -= 1) {
-      table[i][j] = a[i] === b[j]
-        ? table[i + 1][j + 1] + 1
-        : Math.max(table[i + 1][j], table[i][j + 1]);
-    }
-  }
-  const matches = new Map();
-  let i = 0;
-  let j = 0;
-  while (i < a.length && j < b.length) {
-    if (a[i] === b[j]) {
-      matches.set(i, j);
-      i += 1;
-      j += 1;
-    } else if (table[i + 1][j] >= table[i][j + 1]) {
-      i += 1;
-    } else {
-      j += 1;
-    }
-  }
-  return matches;
-}
-
-// Matching the shared prefix up front gives the same result as the table and keeps it small.
-function lcsMatches(a, b) {
-  let start = 0;
-  while (start < a.length && start < b.length && a[start] === b[start]) start += 1;
-  const rest = tableMatches(a.slice(start), b.slice(start));
-  return new Map([
-    ...Array.from({ length: start }, (_, idx) => [idx, idx]),
-    ...[...rest].map(([i, j]) => [i + start, j + start]),
-  ]);
-}
+import { REASON } from '../utils/markup.js';
+import { record } from '../utils/sync-state.js';
+import lcsMatches from '../utils/lcs.js';
 
 const toHashes = (blocks) => blocks.map(({ hash }) => hash);
 
@@ -415,59 +381,95 @@ const changesBreaks = ({ hunk, context }) => hunk.blocks.some(hasBreak)
     && (hunk.blocks.length > 0 || !deletesSections(hunk, context)));
 
 // A conflict offers upstream's new units beside the page's version (see README.md).
+function resolveOpen({
+  cluster, context, destBlocks, upstreamBlocks, unmarkable,
+}) {
+  const isFixed = ({ hash }) => context.fixed.has(hash);
+  const resolvable = destBlocks.every((entry) => !isFixed(entry) || entry.local);
+  const asLocal = destBlocks.flatMap((entry) => (isFixed(entry) ? entry.local : [entry.hash]));
+  const ids = [...new Set(destBlocks.filter(isFixed).flatMap(({ groups = [] }) => groups))];
+  if (resolvable && asLocal.join() === toHashes(upstreamBlocks).join()) {
+    return { blocks: upstreamBlocks, outcome: 'cleared', groups: ids };
+  }
+  const [list] = destBlocks;
+  const oneList = context.mergeList && destBlocks.length === 1 && upstreamBlocks.length === 1
+    && cluster.end - cluster.start === 1 && list.list?.base === context.base[cluster.start];
+  const merged = oneList && context.mergeList({ dest: list, source: upstreamBlocks[0] });
+  if (merged) {
+    return {
+      blocks: [merged.entry],
+      outcome: merged.unmarkable ? 'unmarkable' : 'keep',
+      upstream: upstreamBlocks,
+      removedUpstream: merged.removedUpstream,
+    };
+  }
+  if (destBlocks.length !== 1 || ids.length !== 1) return unmarkable;
+  const [card] = destBlocks;
+  const [group] = ids;
+  const proposal = context.pending[group]?.proposal ?? card.upstreamSide;
+  if (proposal?.join() === toHashes(upstreamBlocks).join()) return { blocks: destBlocks, outcome: 'keep' };
+  const refreshed = context.refresh?.({ entry: card, upstream: upstreamBlocks, group });
+  if (!refreshed) return unmarkable;
+  return {
+    blocks: [refreshed], outcome: 'refresh', group, proposal: upstreamBlocks,
+  };
+}
+
+// Kept against upstream: every record upstream changed was decided against an earlier upstream
+// change, and the page still has what was decided. A pure insert counts the whole range.
+function keptAgainst({ cluster, context, local }) {
+  const changed = cluster.sourceHunks.flatMap(indexesOf);
+  const indexes = changed.length ? changed : indexesOf(cluster);
+  const decided = indexes.every((idx) => {
+    const { base, memo } = context.records.at(idx);
+    return memo !== base;
+  });
+  const memo = context.records.interior(cluster.start, cluster.end)
+    .filter((entry) => entry.memo).map((entry) => entry.memo);
+  return indexes.length > 0 && decided && memo.join() === toHashes(local).join();
+}
+
 function resolveConflict({ cluster, context, emitted }) {
   const { sourceHunks, destHunks } = cluster;
   const { dest, toDest, upstream } = context;
   const count = sourceHunks.length;
-  const keepDest = (hunks = destHunks) => destRange({
-    ...cluster, hunks, dest, toDest,
+  const destBlocks = destRange({
+    ...cluster, hunks: destHunks, dest, toDest,
   });
-  const destBlocks = keepDest();
-  const unmarked = { blocks: destBlocks, skipped: count };
+  const upstreamBlocks = destRange({
+    ...cluster, hunks: sourceHunks, dest: upstream, toDest: context.toSource,
+  });
+  const unmarkable = { blocks: destBlocks, outcome: 'unmarkable', upstream: upstreamBlocks };
   const isFixed = ({ hash }) => context.fixed.has(hash);
   if (destHunks.some((hunk) => hunk.blocks.some(isFixed))) {
-    const upstreamBlocks = destRange({
-      ...cluster, hunks: sourceHunks, dest: upstream, toDest: context.toSource,
+    return resolveOpen({
+      cluster, context, destBlocks, upstreamBlocks, unmarkable,
     });
-    const resolvable = destBlocks.every((entry) => !isFixed(entry) || entry.local);
-    const asLocal = destBlocks.flatMap((entry) => (isFixed(entry) ? entry.local : [entry.hash]));
-    if (resolvable && asLocal.join() === toHashes(upstreamBlocks).join()) {
-      return { blocks: upstreamBlocks };
-    }
-    const [list] = destBlocks;
-    const oneList = context.mergeList && destBlocks.length === 1 && upstreamBlocks.length === 1
-      && cluster.end - cluster.start === 1 && list.list?.base === context.base[cluster.start];
-    const merged = oneList && context.mergeList({ dest: list, source: upstreamBlocks[0] });
-    if (merged) {
-      return {
-        blocks: [merged.entry],
-        skipped: merged.skipped,
-        removedUpstream: merged.removedUpstream,
-      };
-    }
-    return { blocks: destBlocks, skipped: count };
   }
-  const destTouched = new Set(destHunks.flatMap(indexesOf));
-  const covered = (hunk) => hunk.start < hunk.end && hunk.blocks.length <= hunk.end - hunk.start
-    && indexesOf(hunk).every((idx) => destTouched.has(idx));
-  const pageBlocks = destHunks.flatMap((hunk) => hunk.blocks);
-  if (sourceHunks.every(covered) && !pageBlocks.length) return unmarked;
-  if (sourceHunks.some((hunk) => changesBreaks({ hunk, context }))) return unmarked;
-  if (destBlocks.some((entry) => !isSection(entry) && hasBreak(entry))) return unmarked;
+  const kept = keptAgainst({ cluster, context, local: destBlocks });
+  if (kept && context.keptPolicy !== 'mark') {
+    return { blocks: destBlocks, outcome: 'kept', upstream: upstreamBlocks };
+  }
+  const reason = kept ? REASON.previouslyKeptLocal : null;
+  if (sourceHunks.some((hunk) => changesBreaks({ hunk, context }))) return unmarkable;
+  if (destBlocks.some((entry) => !isSection(entry) && hasBreak(entry))) return unmarkable;
   const offered = newToPage(sourceHunks.flatMap((hunk) => hunk.blocks), context);
   const deletes = sourceHunks.filter((hunk) => !hunk.blocks.length);
   const local = destBlocks.filter((entry) => !isSection(entry));
-  if (!offered.length && (!local.length || !deletes.length)) return unmarked;
+  if (!offered.length && (!local.length || !deletes.length)) return unmarkable;
   if (offered.length && !emitted && context.dest.length && isSection(context.dest[0])) {
-    return unmarked;
+    return unmarkable;
   }
   const marked = destBlocks.map((entry) => (isSection(entry) ? entry : { ...entry, mark: 'local' }));
-  if (offered.length && spansSections([...withMark(offered, 'upstream'), ...marked])) return unmarked;
+  if (offered.length && spansSections([...withMark(offered, 'upstream'), ...marked])) return unmarkable;
+  const card = {
+    outcome: 'card', review: count, proposal: upstreamBlocks, reason,
+  };
   if (offered.length) {
-    return { blocks: [...withMark(offered, 'upstream'), ...marked], review: count };
+    return { ...card, blocks: [...withMark(offered, 'upstream'), ...marked] };
   }
   return {
-    blocks: marked, review: count, removedUpstream: deletes.length, removed: true,
+    ...card, blocks: marked, removedUpstream: deletes.length, removed: true,
   };
 }
 
@@ -478,14 +480,17 @@ function resolveCluster({ cluster, context, emitted }) {
     ...cluster, hunks: destHunks, dest, toDest,
   });
   const sourceBlocks = sourceHunks.flatMap((hunk) => hunk.blocks);
-  if (type === 'dest' || type === 'same') return { blocks: keepDest() };
-  if (type === 'source') return { blocks: sourceBlocks };
+  if (type === 'dest') return { blocks: keepDest(), outcome: 'keep' };
+  if (type === 'same') return { blocks: keepDest(), outcome: 'converge' };
+  if (type === 'source') return { blocks: sourceBlocks, outcome: 'apply' };
   if (type === 'inserts') {
     const destBlocks = keepDest();
     if (isAmbiguousInsert(destBlocks) || isAmbiguousInsert(sourceBlocks)) {
-      return { blocks: destBlocks, skipped: sourceHunks.length };
+      return { blocks: destBlocks, outcome: 'unmarkable', upstream: sourceBlocks };
     }
-    return { blocks: mergeInserts(destBlocks, sourceBlocks) };
+    return {
+      blocks: mergeInserts(destBlocks, sourceBlocks), outcome: 'inserts', upstream: sourceBlocks,
+    };
   }
   return resolveConflict({ cluster, context, emitted });
 }
@@ -496,28 +501,6 @@ const opensEmptySection = (blocks, idx) => isSection(blocks[idx])
 const hasEmptySection = (blocks) => blocks.some((_, idx) => opensEmptySection(blocks, idx));
 
 const tidySections = (blocks) => blocks.filter((_, idx) => !opensEmptySection(blocks, idx));
-
-// Removes new rejected blocks and sections holding only them; copies the base holds stay.
-function withoutRejected({ base, source, rejected }) {
-  if (!source.some(({ hash }) => rejected.has(hash))) return source;
-  const inBase = countHashes(base.filter((hash) => rejected.has(hash)));
-  const isRejected = ({ hash }) => {
-    if (!rejected.has(hash)) return false;
-    const left = inBase.get(hash) || 0;
-    inBase.set(hash, left - 1);
-    return left <= 0;
-  };
-  const removed = new Set(source.filter(isRejected));
-  const kept = groupBySection(source, isSection).flatMap((section) => {
-    const opens = isSection(section[0]);
-    const content = opens ? section.slice(1) : section;
-    const blocks = content.filter((block) => !removed.has(block));
-    if (opens && content.length && !blocks.length) return [];
-    return opens ? [section[0], ...blocks] : blocks;
-  });
-  // A page keeps one section (the last, as the empty-page copy does): a saved empty page has one.
-  return kept.length ? kept : source.filter(isSection).slice(-1);
-}
 
 // A block edited in place counts as the baseline block it replaced.
 const asBase = ({ blocks, base, hunks }) => {
@@ -588,8 +571,32 @@ const endsRemovedSection = ({
   && cluster.hunks.some((other) => other.side === 'dest' && other.end === hunk.start
     && indexesOf(other).some(isBreak) && !other.blocks.some(hasBreak));
 
+// Each record sits at its base index; records without a base sit after the one before them.
+function recordIndex(records) {
+  const positions = [];
+  records.forEach((entry, idx) => {
+    if (entry.base) positions.push(idx);
+  });
+  const at = (idx) => (idx < positions.length ? positions[idx] : records.length);
+  return {
+    at: (idx) => records[positions[idx]],
+    leading: () => records.slice(0, at(0)),
+    segment: (start, end) => records.slice(at(start), at(end)),
+    interior: (start, end) => (start < end
+      ? records.slice(at(start), positions[end - 1] + 1).filter(({ marker }) => !marker) : []),
+    trailing: (start, end) => (start < end ? records.slice(positions[end - 1] + 1, at(end)) : []),
+  };
+}
+
+const bare = ({ base, memo, version }) => ({ base, memo, version });
+const untagged = (records, group = null) => records
+  .filter((entry) => !entry.marker && (!entry.group || entry.group === group)).map(bare);
+const othersTagged = (records, groups = []) => records
+  .filter((entry) => entry.group && !groups.includes(entry.group));
+
 function mergeBlocks({
-  base, source, dest, applyMoves, fixed = new Set(), mergeList = null,
+  base, records: stored, source, dest, applyMoves, fixed = new Set(), mergeList = null,
+  keptPolicy, version, pending, refresh,
 }) {
   const {
     blocks: merged, matches, applied, reverted,
@@ -613,8 +620,10 @@ function mergeBlocks({
     }) ? idx : -1))
     .filter((idx) => idx >= 0));
   const breakHashes = new Set(toHashes([...merged, ...dest].filter(isSection)));
+  const records = recordIndex(stored);
   const context = {
     base,
+    records,
     inBase: new Set(base),
     onPage: new Set(toHashes(dest)),
     isBaseBreak: (idx) => isBreak(idx) || breakHashes.has(base[idx]),
@@ -624,21 +633,72 @@ function mergeBlocks({
     toSource: sourceDiff.matches,
     fixed,
     mergeList,
+    keptPolicy,
+    pending,
+    refresh,
   };
   const resolve = (cluster, group, emitted) => {
     const resolved = resolveCluster({ cluster, context, emitted });
-    if (!misplaced.has(group)) return resolved;
-    if (!emitted || resolved.blocks.some(hasBreak)) {
-      return { ...resolved, skipped: (resolved.skipped || 0) + 1 };
-    }
+    if (!misplaced.has(group) || !emitted || resolved.blocks.some(hasBreak)) return resolved;
     const offered = newToPage(resolved.blocks, context);
-    if (!offered.length) return { blocks: [], skipped: 1 };
-    return { blocks: withMark(offered, 'upstream'), review: cluster.sourceHunks.length };
+    if (!offered.length) return { blocks: [], outcome: 'unmarkable', upstream: resolved.blocks };
+    return {
+      blocks: withMark(offered, 'upstream'),
+      review: cluster.sourceHunks.length,
+      outcome: 'card',
+      proposal: resolved.blocks,
+    };
+  };
+
+  const fresh = (blocks) => blocks.map(({ hash }) => record(hash, hash, version));
+  const cards = new Map();
+  const reports = { kept: [], unmarkable: [] };
+  const clusterRecords = (resolved, { start, end }, tagged) => {
+    const segment = records.segment(start, end);
+    const trailing = records.trailing(start, end);
+    const { outcome } = resolved;
+    if (outcome === 'kept' || outcome === 'unmarkable') {
+      reports[outcome].push({
+        records: records.interior(start, end).map(bare),
+        upstream: toHashes(resolved.upstream),
+      });
+    }
+    if (outcome === 'apply' || outcome === 'converge') return [...fresh(resolved.blocks), ...trailing];
+    if (outcome === 'inserts') return fresh(resolved.upstream);
+    if (outcome === 'cleared') {
+      return [...fresh(resolved.blocks),
+        ...trailing.filter((entry) => !resolved.groups.includes(entry.group))];
+    }
+    if (outcome === 'refresh') {
+      const { group } = resolved;
+      cards.set(group, {
+        span: untagged(segment, group), proposal: toHashes(resolved.proposal), version,
+      });
+      return [{ group, refreshed: true }, ...othersTagged(segment, [group])];
+    }
+    if (outcome === 'card') {
+      const keys = [...new Set(tagged.filter(({ mark }) => mark).map(({ group }) => group))];
+      const ranges = keys.map((key) => tagged.find(({ group }) => group === key).baseRange);
+      const split = keys.length > 1 && ranges.every(([from, to]) => from < to);
+      const spans = keys.map((_, idx) => (split ? records.segment(...ranges[idx]) : []));
+      const covered = new Set(spans.flat());
+      spans[0] = [...segment.filter((entry) => !covered.has(entry)), ...spans[0]];
+      keys.forEach((key, idx) => cards.set(key, {
+        span: untagged(spans[idx]),
+        proposal: idx ? [] : toHashes(resolved.proposal),
+        version,
+      }));
+      return [...keys.map((key) => ({ card: key })), ...othersTagged(segment)];
+    }
+    return segment;
   };
 
   const blocks = [];
+  const out = [...records.leading()];
+  const anchors = (from, to) => {
+    for (let idx = from; idx < to; idx += 1) out.push(...records.segment(idx, idx + 1));
+  };
   const add = (acc, resolved) => ({
-    skipped: acc.skipped + (resolved.skipped || 0),
     review: acc.review + (resolved.review || 0),
     removedUpstream: acc.removedUpstream + (resolved.removedUpstream || 0),
   });
@@ -646,21 +706,27 @@ function mergeBlocks({
     blocks.push(...destRange({
       start: acc.pos, end: cluster.start, hunks: [], dest, toDest: context.toDest,
     }));
+    anchors(acc.pos, cluster.start);
     const resolved = resolve(cluster, group, blocks.length);
-    const removed = resolved.removed ? { removed: true } : {};
+    const extra = {
+      ...(resolved.removed ? { removed: true } : {}),
+      ...(resolved.reason ? { reason: resolved.reason } : {}),
+    };
     const groups = sectionGroups({
       blocks: resolved.blocks, cluster, group, isBaseBreak: context.isBaseBreak,
     });
     const tagged = resolved.blocks
-      .map((entry, idx) => (entry.mark ? { ...entry, ...groups[idx], ...removed } : entry));
+      .map((entry, idx) => (entry.mark ? { ...entry, ...groups[idx], ...extra } : entry));
     blocks.push(...tagged);
+    out.push(...clusterRecords(resolved, cluster, tagged));
     return { pos: cluster.end, ...add(acc, resolved) };
   }, {
-    pos: 0, skipped: 0, review: 0, removedUpstream: 0,
+    pos: 0, review: 0, removedUpstream: 0,
   });
   blocks.push(...destRange({
     start: end.pos, end: base.length, hunks: [], dest, toDest: context.toDest,
   }));
+  anchors(end.pos, base.length);
   const keepAsIs = hasEmptySection(dest) || hasEmptySection(source);
   const result = keepAsIs ? blocks : tidySections(blocks);
   const { swaps, swapsAsBase } = reverted ? keptSwaps({
@@ -672,13 +738,15 @@ function mergeBlocks({
   }) : { swaps: [], swapsAsBase: [] };
   return {
     blocks: result,
-    skipped: end.skipped,
+    records: out,
+    cards,
+    keptLocal: reports.kept,
+    unmarkable: reports.unmarkable,
     review: end.review,
     removedUpstream: end.removedUpstream,
     reordered: swapsAsBase.length > 0,
     swaps,
     swapsAsBase,
-    baseline: toHashes(merged),
     applied,
   };
 }
@@ -701,48 +769,71 @@ const keepsApplied = ({ tried, plain, pageOnly }) => {
     .map((block) => block.hash)
     .join();
   return sameBlocks(tried.blocks, plain.blocks)
-    && ['skipped', 'review', 'removedUpstream'].every((key) => tried[key] === plain[key])
+    && ['review', 'removedUpstream'].every((key) => tried[key] === plain[key])
+    && ['keptLocal', 'unmarkable'].every((key) => tried[key].length === plain[key].length)
     && tried.applied.every((hash) => pageOnlyBefore(tried.blocks, hash)
       === pageOnlyBefore(plain.blocks, hash));
 };
 
 /**
  * @param {Object} params
- * @param {String[]} params.base ordered block hashes at the last rollout
+ * @param {Object[]} [params.records] the sync state records, open groups expanded to their span
+ * @param {String[]} [params.base] ordered block hashes at the last rollout, without records
  * @param {{ hash: String }[]} params.source current upstream blocks
  * @param {{ hash: String }[]} params.dest current destination blocks
- * @param {Set<String>} [params.rejected] upstream block hashes rejected in a merge review
- * @returns {{ blocks: Object[], skipped: Number, review: Number, removedUpstream: Number,
- *   reordered: Boolean, swaps: String[], swapsAsBase: String[], baseline: String[] }}
- *   `baseline` becomes the next base. Fields and conflict rows: docs/rollout-smart-overwrite.md
+ * @returns {{ blocks: Object[], records: Object[], cards: Map, keptLocal: Object[],
+ *   unmarkable: Object[], review: Number, removedUpstream: Number, reordered: Boolean,
+ *   swaps: String[], swapsAsBase: String[] }} `records` in page order: plain records, `{ card }`
+ *   for new groups, `{ group, refreshed }` for refreshed ones, and records tagged with open groups.
+ *   Fields and conflict rows: docs/rollout-smart-overwrite.md
  */
 export default function threeWayMerge({
-  base, source: upstream, dest, rejected = new Set(), fixed = new Set(), mergeList = null,
+  base: hashes = [], records = hashes.map((hash) => record(hash)), source, dest,
+  fixed = new Set(), mergeList = null, keptPolicy = 'skip', version = '', pending = {},
+  refresh = null,
 }) {
-  const source = withoutRejected({ base, source: upstream, rejected });
+  const base = records.filter((entry) => entry.base).map((entry) => entry.base);
   const baseKey = base.join();
-  const baseline = toHashes(source);
-  const clean = (blocks) => ({
+  const upstream = toHashes(source);
+  const clean = (blocks, kept) => ({
     blocks,
-    skipped: 0,
+    records: kept ?? source.map(({ hash }) => record(hash, hash, version)),
+    cards: new Map(),
+    keptLocal: [],
+    unmarkable: [],
     review: 0,
     removedUpstream: 0,
     reordered: false,
     swaps: [],
     swapsAsBase: [],
-    baseline,
   });
-  if (baseline.join() === baseKey) return clean(dest);
+  if (upstream.join() === baseKey) return clean(dest, records);
   if (toHashes(dest).join() === baseKey) return clean(source);
-  if (baseline.join() === toHashes(dest).join()) return clean(dest);
+  if (upstream.join() === toHashes(dest).join()) return clean(dest);
   const params = {
-    base, source, dest, fixed, mergeList,
+    base, records, source, dest, fixed, mergeList, keptPolicy, version, pending, refresh,
   };
   const tried = mergeBlocks({ ...params, applyMoves: true });
   const plain = tried.applied.length ? mergeBlocks(params) : tried;
-  const upstreamHashes = new Set(baseline);
+  const upstreamHashes = new Set(upstream);
   const pageOnly = new Set(toHashes(pageOnlyBlocks({ base, dest }))
     .filter((hash) => !upstreamHashes.has(hash)));
   const { applied: _, ...result } = keepsApplied({ tried, plain, pageOnly }) ? tried : plain;
   return result;
+}
+
+// Legacy rejected upstream units as decided deletions, each in the gap of the records it fits.
+export function withDecidedDeletions(records, upstream, rejected) {
+  const based = records.map((entry, idx) => ({ entry, idx })).filter(({ entry }) => entry.base);
+  const matches = [...lcsMatches(based.map(({ entry }) => entry.base), upstream)];
+  const gaps = new Map();
+  rejected.forEach((idx) => {
+    const after = matches.filter(([, at]) => at < idx)
+      .reduce((last, [baseIdx]) => Math.max(last, based[baseIdx].idx), -1);
+    gaps.set(after, [...(gaps.get(after) || []), record(upstream[idx], null)]);
+  });
+  return [
+    ...(gaps.get(-1) || []),
+    ...records.flatMap((entry, idx) => [entry, ...(gaps.get(idx) || [])]),
+  ];
 }

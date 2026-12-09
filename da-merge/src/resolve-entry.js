@@ -10,15 +10,18 @@
  * governing permissions and limitations under the License.
  */
 export {
-  default as createResolve, CHOICE, HASHES_META, groups, findGroup, recordHashes,
+  default as createResolve, CHOICE, HASHES_META, groups, findGroup, recordHashes, recordDecision,
 } from './resolve/resolve.js';
+export {
+  SYNC_STATE_KEY, COMMIT_REASON, parseSyncState, formatSyncState, commitRecords,
+} from './utils/sync-state.js';
 export { default as createParserAdapter } from './parser/parser-adapter.js';
 export {
   ADDED_TAG, DELETED_TAG, BASE_TAG, LOC_MARKERS, SIDE, KIND, REASON, diffSummary,
 } from './utils/markup.js';
 export {
-  HASH_LENGTH, ACCEPTED_KEY, REJECTED_KEY, ROLLOUT_BASE_KEY, ROLLOUT_ORDER_KEY,
-  ROLLOUT_BASE_VERSION_KEY, hashContent, getDiffHash,
+  HASH_LENGTH, ACCEPTED_KEY, REJECTED_KEY, ROLLOUT_BASE_KEY, ROLLOUT_ORDER_KEY, hashContent,
+  getDiffHash,
 } from './utils/hashes.js';
 export { reviewHash, hashBlock, shortHash, normalizeLinks } from './utils/block-hash.js';
 export { default as getElementMetadata } from './utils/metadata.js';

@@ -26,6 +26,7 @@ export const REASON = {
   pageTooLarge: 'page-too-large',
   bothChanged: 'both-changed',
   reviewingOpenMarkup: 'reviewing-open-markup',
+  previouslyKeptLocal: 'previously-kept-local',
 };
 
 const GROUP_ATTR = 'data-diff-group';

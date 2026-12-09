@@ -12,9 +12,11 @@
 import getElementMetadata from '../utils/metadata.js';
 import { LOC_MARKERS, isSnapshotPath, removeLocTags } from './regional-diff.js';
 import { REASON } from '../utils/markup.js';
+import { ROLLOUT_BASE_KEY, ROLLOUT_ORDER_KEY, getDiffHash } from '../utils/hashes.js';
 import {
-  ROLLOUT_BASE_KEY, ROLLOUT_ORDER_KEY, ROLLOUT_BASE_VERSION_KEY, getDiffHash,
-} from '../utils/hashes.js';
+  SYNC_STATE_KEY, baseHashes, expandRecords, readSyncState, record,
+} from '../utils/sync-state.js';
+import { withDecidedDeletions } from './smart-merge.js';
 
 export const DA_METADATA_SELECTOR = 'body > .da-metadata';
 const EMPTY_TAGS = new Set(['DIV', 'P', 'BR']);
@@ -59,21 +61,12 @@ export const formatRolloutOrder = (path, hashes) => `${toBasePath(path)}|${getDi
 export const readRolloutOrder = (metadataEl) => getElementMetadata(metadataEl)[ROLLOUT_ORDER_KEY]
   ?.content.textContent.trim();
 
-export const normalizeBaselineVersion = (version) => (typeof version === 'string' && version.trim() ? version.trim() : null);
-
-export function readBaselineVersion(metadataEl, path) {
-  if (!metadataEl || !getRolloutBase(metadataEl, path)) return null;
-  const row = getElementMetadata(metadataEl)[ROLLOUT_BASE_VERSION_KEY];
-  const value = row?.content.textContent.trim();
-  return value || null;
-}
-
 export const isEmptyMain = (main) => !main.textContent.trim()
   && [...main.querySelectorAll('*')].every((el) => EMPTY_TAGS.has(el.nodeName) && !el.attributes.length);
 
 export const REVIEW_KEYS = ['acceptedhashes', 'rejectedhashes'];
 
-const getRejected = (el) => (getElementMetadata(el).rejectedhashes?.text || '')
+export const getRejected = (el) => (getElementMetadata(el).rejectedhashes?.text || '')
   .split(',').map((hash) => hash.trim()).filter(Boolean);
 
 export function withMetadataRow(doc, {
@@ -118,17 +111,15 @@ export function withMetadataRow(doc, {
   return `${doctype}${page.documentElement.outerHTML}`;
 }
 
-// A new sync point also drops the recorded upstream order, which only described the old one.
-export const withBaselineRow = (
-  doc,
+// A new sync point also drops the legacy baseline and the recorded upstream order.
+export const withSyncStateRow = (doc, value, { dropKeys = [] } = {}) => withMetadataRow(doc, {
+  key: SYNC_STATE_KEY,
   value,
-  { dropKeys = [], version = null } = {},
-) => withMetadataRow(doc, {
-  key: ROLLOUT_BASE_KEY,
-  value,
-  dropKeys: [ROLLOUT_ORDER_KEY, ...dropKeys],
-  extra: [{ key: ROLLOUT_BASE_VERSION_KEY, value: normalizeBaselineVersion(version) }],
+  dropKeys: [ROLLOUT_BASE_KEY, ROLLOUT_ORDER_KEY, ...dropKeys],
 });
+
+const openGroups = (doc) => new Set([...doc.querySelectorAll('main [data-diff-group]')]
+  .map((el) => el.getAttribute('data-diff-group')));
 
 // Destination blocks with no matching upstream block (repeated blocks are matched one for one).
 export function countLocalBlocks(sourceHashes, destHashes) {
@@ -143,7 +134,8 @@ export function countLocalBlocks(sourceHashes, destHashes) {
 
 export default function createSmartOverwrite({ Node, regional }) {
   const {
-    regionalDiff, getBlockHashes, smartMerge, removeRejectedBlocks,
+    regionalDiff, getBlockHashes, getReviewHashes, smartMerge, removeRejectedBlocks, applyDecisions,
+    reviewRecords,
   } = regional;
 
   // Block extraction only reads `main > div` sections; anything else would be silently dropped.
@@ -155,9 +147,42 @@ export default function createSmartOverwrite({ Node, regional }) {
     return main && ![...main.childNodes].some(isLoose) ? main : null;
   }
 
-  // An emptied page keeps its merge review decisions: rejected blocks stay out of the copy.
+  // The sync state, or the legacy baseline read as records (see README.md, Migration). Legacy
+  // rejected units upstream has and the baseline doesn't become decided deletions. A hash that
+  // matched exactly one of them is done; the others stay in the row.
+  async function readState({
+    metadataEl, path, source, site, config,
+  }) {
+    const state = readSyncState(metadataEl, path);
+    if (state) return { ...state, rejected: [] };
+    const base = getRolloutBase(metadataEl, path);
+    if (!base) return null;
+    const rejected = getRejected(metadataEl);
+    const records = base.map((hash) => record(hash));
+    if (!rejected.length) return { records, pending: {}, rejected };
+    const hashing = { doc: source, site, config };
+    const reviewHashes = await getReviewHashes(hashing);
+    const upstream = await getBlockHashes(hashing);
+    const inBase = new Map();
+    base.forEach((hash) => inBase.set(hash, (inBase.get(hash) || 0) + 1));
+    const deleted = reviewHashes.map((hash, idx) => idx).filter((idx) => {
+      if (!rejected.includes(reviewHashes[idx])) return false;
+      const left = inBase.get(upstream[idx]) || 0;
+      inBase.set(upstream[idx], left - 1);
+      return left <= 0;
+    });
+    const done = rejected.filter((hash) => reviewHashes.filter((h) => h === hash).length === 1
+      && deleted.some((idx) => reviewHashes[idx] === hash));
+    return {
+      records: withDecidedDeletions(records, upstream, deleted),
+      pending: {},
+      rejected: rejected.filter((hash) => !done.includes(hash)),
+    };
+  }
+
+  // An emptied page without records keeps its merge review decisions: rejected blocks stay out.
   async function copySource({
-    source, site, config, destMetadataEl,
+    source, site, config, destMetadataEl, version,
   }) {
     const rejected = getRejected(destMetadataEl);
     const copy = await removeRejectedBlocks({
@@ -171,94 +196,163 @@ export default function createSmartOverwrite({ Node, regional }) {
       else delete daMetadata[key];
     });
     const sourceHashes = await getBlockHashes({ doc: copy, site, config });
-    return { html, skipped: 0, sourceHashes, daMetadata };
-  }
-
-  async function mergeReview({
-    source, dest, metadataEl, site, config, sourceHashes, reason,
-  }) {
-    const unmarked = dest.cloneNode(true);
-    removeLocTags(unmarked);
-    const reviewed = getElementMetadata(metadataEl);
-    const accepted = reviewed.acceptedhashes?.text?.split(',') || [];
-    const rejected = getRejected(metadataEl);
-    const diffed = await regionalDiff(source, unmarked, accepted, rejected, {
-      site, config, reason,
-    });
+    const records = sourceHashes.map((hash) => record(hash, hash, version));
     return {
-      html: diffed.innerHTML,
-      skipped: 0,
-      sourceHashes,
-      review: !!diffed.querySelector(LOC_MARKERS),
-      reason,
+      html, sourceHashes, daMetadata, state: { records, pending: {} },
     };
   }
 
-  // No valid baseline yet: today's merge, so the author reviews every difference once.
+  async function decide({
+    source, unmarked, state, site, config,
+  }) {
+    if (!state) return { doc: source.cloneNode(true), decided: new Map(), after: new Map() };
+    return applyDecisions({
+      source, target: unmarked, records: expandRecords(state), site, config,
+    });
+  }
+
+  // A two-way merge of the decided source. Decisions come from the records, or from the legacy
+  // review hashes when the page has none or the merge records nothing (`legacy`).
+  async function twoWay({
+    source, decision, unmarked, metadataEl, state, site, config, reason, version, normalizeImages,
+    legacy = false,
+  }) {
+    const reviewed = getElementMetadata(metadataEl);
+    const list = (key) => (reviewed[key]?.text || '').split(',')
+      .map((hash) => hash.trim()).filter(Boolean);
+    const hashes = !state || legacy;
+    const accepted = hashes ? list('acceptedhashes') : [];
+    const rejected = hashes ? list('rejectedhashes') : state.rejected ?? [];
+    const main = await regionalDiff(decision.doc, unmarked, accepted, rejected, {
+      site, config, reason, normalizeImages,
+    });
+    const { matched, ...next } = await reviewRecords({
+      source,
+      main,
+      decided: decision.decided,
+      after: decision.after,
+      rejected,
+      accepted,
+      target: unmarked,
+      version,
+      site,
+      config,
+    });
+    return {
+      main,
+      review: !!main.querySelector(LOC_MARKERS),
+      state: next,
+      rejectedLeft: rejected.filter((hash) => !matched.includes(hash)),
+    };
+  }
+
+  async function mergeReview({
+    source, dest, metadataEl, state = null, site, config, reason, version,
+  }) {
+    const unmarked = dest.cloneNode(true);
+    removeLocTags(unmarked);
+    const decision = await decide({
+      source, unmarked, state, site, config,
+    });
+    const result = await twoWay({
+      source, decision, unmarked, metadataEl, state, site, config, reason, version,
+    });
+    return {
+      html: result.main.innerHTML,
+      review: result.review,
+      reason,
+      state: result.state,
+      rejectedLeft: result.rejectedLeft,
+    };
+  }
+
+  // No sync state yet: today's merge, so the author reviews every difference once.
   async function firstRollout({
-    source, dest, metadataEl, site, config,
+    source, dest, metadataEl, site, config, version,
   }) {
     const sourceHashes = await getBlockHashes({ doc: source, site, config });
     if (!dest.querySelector(LOC_MARKERS)) {
       const destHashes = await getBlockHashes({ doc: dest, site, config });
       if (sourceHashes.join() === destHashes.join()) {
-        return { html: dest.querySelector('body > main').innerHTML, skipped: 0, sourceHashes };
+        return {
+          html: dest.querySelector('body > main').innerHTML,
+          sourceHashes,
+          state: { records: sourceHashes.map((hash) => record(hash, hash, version)), pending: {} },
+        };
       }
     }
-    return mergeReview({
-      source, dest, metadataEl, site, config, sourceHashes, reason: REASON.noBaseline,
+    const merged = await mergeReview({
+      source, dest, metadataEl, site, config, reason: REASON.noBaseline, version,
     });
+    return { ...merged, sourceHashes };
   }
 
   async function smartRollout({
-    source, dest, path, site, config, baselineDoc = null, loadBaselineDoc = null,
+    source, dest, path, site, config, version = '', loadVersionDoc = null, keptPolicy = 'skip',
     maxUnits = MAX_UNITS,
     snapshot = isSnapshotPath(path),
   }) {
-    if (!dest) return copySource({ source, site, config });
+    if (!dest) {
+      return copySource({
+        source, site, config, version,
+      });
+    }
     const metadataEl = dest.querySelector(DA_METADATA_SELECTOR);
     const daMetadata = readMetadata(metadataEl);
     // A snapshot never merges against a sync point: it only keeps the live page's.
-    const base = !snapshot && getRolloutBase(metadataEl, path);
-    if (base) {
+    const state = !snapshot && await readState({
+      metadataEl, path, source, site, config,
+    });
+    if (state) {
+      const records = expandRecords(state, openGroups(dest));
+      const base = baseHashes(records);
       const sourceHashes = await getBlockHashes({ doc: source, site, config });
       if (sourceHashes.join() === base.join()) return { unchanged: true, reordered: false };
       const destHashes = await getBlockHashes({ doc: dest, site, config });
       if (Math.max(sourceHashes.length, destHashes.length) > maxUnits) {
         const merged = await mergeReview({
-          source, dest, metadataEl, site, config, sourceHashes, reason: REASON.pageTooLarge,
+          source, dest, metadataEl, state, site, config, reason: REASON.pageTooLarge, version,
         });
-        return { ...merged, reordered: false, daMetadata };
+        return {
+          ...merged, sourceHashes, base, reordered: false, daMetadata,
+        };
       }
       const merged = await smartMerge({
-        base,
+        records,
         source,
         dest,
-        rejected: getRejected(metadataEl),
+        rejected: state.rejected,
         site,
         config,
-        baselineDoc,
-        loadBaselineDoc,
+        version,
+        loadVersionDoc,
+        keptPolicy,
+        pending: state.pending,
       });
-      const orders = {
+      return {
+        ...merged,
+        state: { records: merged.records, pending: merged.pending },
         reordered: merged.reordered,
         order: formatRolloutOrder(path, merged.swaps),
         seenOrder: formatRolloutOrder(path, merged.swapsAsBase),
+        daMetadata,
+        base,
+        rejectedLeft: state.rejected,
       };
-      if (merged.sourceHashes.join() === base.join()) return { unchanged: true, ...orders };
-      return { ...merged, ...orders, daMetadata };
     }
     const main = getSectionedMain(dest);
     if (main && isEmptyMain(main)) {
       return copySource({
-        source, site, config, destMetadataEl: metadataEl,
+        source, site, config, destMetadataEl: metadataEl, version,
       });
     }
     const merged = await firstRollout({
-      source, dest, metadataEl, site, config,
+      source, dest, metadataEl, site, config, version,
     });
     return { ...merged, daMetadata };
   }
 
-  return { getSectionedMain, smartRollout };
+  return {
+    getSectionedMain, smartRollout, decide, twoWay, reviewRecords,
+  };
 }

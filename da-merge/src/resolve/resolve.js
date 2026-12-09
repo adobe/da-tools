@@ -10,10 +10,14 @@
  * governing permissions and limitations under the License.
  */
 import { ACCEPTED_KEY, REJECTED_KEY } from '../utils/hashes.js';
-import { SIDE, diffSummary } from '../utils/markup.js';
+import { BASE_TAG, SIDE, diffSummary } from '../utils/markup.js';
 import {
-  groupBlocks, isNotEmptyParagraphEl, reviewHash, sectionBlock,
+  getEquivalentSites, groupBlocks, hashBlock, isNotEmptyParagraphEl, normalizeLinks, reviewHash,
+  sectionBlock, shortHash,
 } from '../utils/block-hash.js';
+import {
+  SYNC_STATE_KEY, commitRecords, formatSyncState, parseSyncState,
+} from '../utils/sync-state.js';
 
 export const CHOICE = Object.freeze({
   source: 'source', mine: 'mine', both: 'both', neither: 'neither',
@@ -98,6 +102,22 @@ export function recordHashes(metadata, { accepted = [], rejected = [] } = {}, { 
   const write = () => writes.forEach(([name, value]) => metadata.set(name, value));
   if (transact) transact(write);
   else write();
+}
+
+const syncStateKey = (metadata) => keysOf(metadata)
+  .find((key) => key.toLowerCase() === SYNC_STATE_KEY);
+
+/**
+ * Records review hashes for a page without a sync state. A page with one records nothing when a
+ * card is resolved: `commitReview` records the final content.
+ * @param {Map|Object} metadata Map-like (get, set, and keys or forEach): a Y.Map or a Map
+ * @param {{ accepted?: String[], rejected?: String[] }} hashes the transaction's HASHES_META
+ * @param {{ transact?: Function }} [options]
+ */
+export function recordDecision(metadata, hashes = {}, { transact } = {}) {
+  const name = syncStateKey(metadata);
+  if (name && parseSyncState(metadata.get(name))) return;
+  recordHashes(metadata, hashes, { transact });
 }
 
 const cleanAttrs = (node) => (node.attrs.daDiffAdded != null
@@ -228,7 +248,7 @@ export default function createResolve({ DOMParser, aem2doc, doc2aem }) {
     });
     const hashes = { accepted: [...accepted], rejected: [...rejected] };
     tr.setMeta?.(HASHES_META, hashes);
-    if (metadata) recordHashes(metadata, hashes, { transact });
+    if (metadata) recordDecision(metadata, hashes, { transact });
     return tr;
   }
 
@@ -271,6 +291,55 @@ export default function createResolve({ DOMParser, aem2doc, doc2aem }) {
     });
   }
 
+  // The page's units and open groups, hashed as the next rollout hashes them.
+  function pageUnits(doc, { site, config }) {
+    const main = parse(doc2aem(doc)).querySelector('main');
+    if (!main) return { units: [], open: new Set(), breaks: new Set() };
+    const open = new Set([...main.querySelectorAll(`[data-diff-group]:not(${BASE_TAG})`)]
+      .map((el) => el.getAttribute('data-diff-group')));
+    normalizeLinks(main, site, getEquivalentSites(config));
+    const blocks = [...main.querySelectorAll(':scope > div')].flatMap((section) => [
+      { ...sectionBlock, openTag: section.cloneNode(false).outerHTML.replace(/<\/div>$/, '') },
+      ...section.children,
+    ]);
+    const hashed = groupBlocks(blocks)
+      .map((block) => ({ block, hash: shortHash(hashBlock(block, { smart: true })) }));
+    const breaks = new Set(hashed.filter(({ block }) => block.isSection).map(({ hash }) => hash));
+    return { units: hashed.map(({ hash }) => hash), open, breaks };
+  }
+
+  /**
+   * Commit merge: records the final content of every resolved group, in one metadata transaction.
+   * @param {Object} params
+   * @param {Object} [params.state] an EditorState, or `doc`, the document to commit
+   * @param {Map|Object} params.metadata Map-like page metadata with the `syncstate` row
+   * @param {Function} [params.transact] runs the write, for example in one Yjs transaction
+   * @returns {{ committed: String[], pending: { group: String, reason: String }[] }}
+   */
+  function commitReview({
+    state, doc = state?.doc, metadata, transact, site, config,
+  }) {
+    const name = metadata && syncStateKey(metadata);
+    const stored = name ? parseSyncState(metadata.get(name)) : null;
+    if (!stored || !doc) return { committed: [], pending: [] };
+    const { units, ...page } = pageUnits(doc, { site, config });
+    const result = commitRecords(stored, units, page);
+    if (result.committed.length) {
+      const write = () => metadata.set(name, formatSyncState(result.state));
+      if (transact) transact(write);
+      else write();
+    }
+    return { committed: result.committed, pending: result.pending };
+  }
+
+  function commitReviewHtml(html, options = {}) {
+    const { state, metadata } = aem2doc(html);
+    const result = commitReview({ state, metadata, ...options });
+    return {
+      ...result, html: result.committed.length ? doc2aem(state.doc, metadata) : null,
+    };
+  }
+
   const reviewSummary = (doc) => diffSummary(parse(doc2aem(doc)));
 
   function resolvePage(html, run, options) {
@@ -292,6 +361,13 @@ export default function createResolve({ DOMParser, aem2doc, doc2aem }) {
   );
 
   return {
-    resolve, resolveAll, resolveMarkers, reviewSummary, resolveHtml, resolveAllHtml,
+    resolve,
+    resolveAll,
+    resolveMarkers,
+    reviewSummary,
+    resolveHtml,
+    resolveAllHtml,
+    commitReview,
+    commitReviewHtml,
   };
 }

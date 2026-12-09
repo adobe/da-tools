@@ -10,6 +10,7 @@
  * governing permissions and limitations under the License.
  */
 import { hashContent } from '../utils/hashes.js';
+import { baseHashes, record } from '../utils/sync-state.js';
 import threeWayMerge from './smart-merge.js';
 import {
   ADDED_TAG, BASE_TAG, DELETED_TAG, KIND, LOC_MARKERS, REASON, SIDE, attrString, createGroupIds,
@@ -484,6 +485,28 @@ export default function createRegionalDiff({ document }) {
 
   const smartHash = (el) => shortHash(hashBlock(el, { smart: true }));
 
+  const unwrap = (el) => el.replaceWith(...el.childNodes);
+
+  function upstreamSide(unit) {
+    if (unit.some((el) => el.isSection)) return null;
+    const wrapper = document.createElement('div');
+    wrapper.innerHTML = `<main><div>${unit.map((el) => el.outerHTML).join('')}</div></main>`;
+    wrapper.querySelectorAll(`[${ADDED_TAG}], ${ADDED_TAG}, ${BASE_TAG}`).forEach((el) => el.remove());
+    wrapper.querySelectorAll(DELETED_TAG).forEach(unwrap);
+    wrapper.querySelectorAll('li').forEach((li) => {
+      if (!li.childNodes.length) li.remove();
+    });
+    wrapper.querySelectorAll('*').forEach(dropDiffAttrs);
+    return getSmartBlockMap(wrapper).filter(({ block }) => !block.isSection).map(itemHash);
+  }
+
+  const GROUP_ATTR = 'data-diff-group';
+
+  const groupIds = (unit) => [...new Set(unit
+    .flatMap((el) => [el, ...el.querySelectorAll(`[${GROUP_ATTR}]`)])
+    .map((el) => el.getAttribute(GROUP_ATTR))
+    .filter(Boolean))];
+
   // An open list item: <li><da-diff-added>, <li da-diff-added>, <li><da-diff-deleted>, or
   // <da-diff-deleted><li>. Returns the item without its markers, and which side it is from.
   function listItem(child) {
@@ -533,12 +556,12 @@ export default function createRegionalDiff({ document }) {
   function mergeList({ dest, source, rejected = [] }) {
     const sameTag = dest.block[0].nodeName === source.block.nodeName;
     if (!sameTag || !source.list || source.list.items.some(({ open }) => open)) return null;
+    const inBase = new Set(dest.list.baseItems);
     const result = threeWayMerge({
       base: dest.list.baseItems,
-      source: source.list.items,
+      source: source.list.items
+        .filter((item) => !isRejectedBlock(rejected)(item) || inBase.has(item.hash)),
       dest: dest.list.items,
-      rejected: new Set(source.list.items.filter(isRejectedBlock(rejected))
-        .map((item) => item.hash)),
       fixed: new Set(dest.list.items.filter(({ open }) => open).map(({ hash }) => hash)),
     });
     if (result.review || result.blocks.some(({ mark }) => mark)) return null;
@@ -548,7 +571,7 @@ export default function createRegionalDiff({ document }) {
     block.fixed = true;
     return {
       entry: { block, hash: smartHash(list) },
-      skipped: result.skipped,
+      unmarkable: result.unmarkable.length,
       removedUpstream: result.removedUpstream,
     };
   }
@@ -564,7 +587,11 @@ export default function createRegionalDiff({ document }) {
       block,
       hash: itemHash(hashed[idx]),
       list: getListUnits(block, hashed[idx].block),
-      ...(block.fixed ? { local: localHashes(hashed[idx].block) } : {}),
+      ...(block.fixed ? {
+        local: localHashes(hashed[idx].block),
+        upstreamSide: upstreamSide(hashed[idx].block),
+        groups: groupIds(block),
+      } : {}),
       ...(withReviewHash && isReviewUnit(block)
         ? { reviewHash: reviewHash(hashed[idx].block, { legacyPre }) } : {}),
     }));
@@ -656,40 +683,50 @@ export default function createRegionalDiff({ document }) {
   const baseHtml = (id, blocks) => `<${BASE_TAG} data-mdast="ignore" data-diff-group="${id}">${
     blocks.map(partHtml).join('')}</${BASE_TAG}>`;
 
-  function alignBaseline(base, baselineBlocks) {
-    const pool = new Map();
-    baselineBlocks.forEach((entry) => {
-      pool.set(entry.hash, [...(pool.get(entry.hash) || []), entry]);
-    });
-    return base.map((hash) => pool.get(hash)?.shift() ?? null);
+  // The base content of each new group, from the upstream versions its records reference.
+  async function cardBases(cards, { loadVersionDoc, site, config }) {
+    const loaded = new Map();
+    const blocksOf = (version) => {
+      if (!loaded.has(version)) {
+        loaded.set(version, (async () => {
+          const doc = version && loadVersionDoc ? await loadVersionDoc(version) : null;
+          return doc ? getHashedBlocks(doc, { site, config }) : null;
+        })());
+      }
+      return loaded.get(version);
+    };
+    const bases = new Map();
+    await Promise.all([...cards].map(async ([key, { span, refreshed }]) => {
+      const wanted = span.filter(({ base }) => base);
+      if (refreshed || !wanted.length) return;
+      const found = await Promise.all(wanted.map(async ({ base, version }) => {
+        const blocks = await blocksOf(version);
+        return blocks?.find(({ hash }) => hash === base);
+      }));
+      const blocks = found.every(Boolean)
+        ? found.filter(({ block }) => !block.isSection).map(({ block }) => block) : [];
+      if (blocks.length) bases.set(key, blocks);
+    }));
+    return bases;
   }
 
-  function getBaseContent(baseRange, { aligned }) {
-    if (!aligned) return null;
-    const [start, end] = baseRange;
-    const found = aligned.slice(start, end);
-    if (!found.length || found.some((entry) => !entry)) return null;
-    return found.filter(({ block }) => !block.isSection).map(({ block }) => block);
-  }
-
-  function describeGroups(entries, { nextId, reason, baseline }) {
+  function describeGroups(entries, { nextId, reason, bases }) {
     const groups = new Map();
     entries.filter(({ mark }) => mark).forEach(({
-      group, mark, baseRange, removed,
+      group, mark, removed, reason: own,
     }) => {
       if (!groups.has(group)) {
         groups.set(group, {
-          id: nextId(), marks: new Set(), baseRange, removed,
+          id: nextId(), marks: new Set(), removed, reason: own ?? reason,
         });
       }
       groups.get(group).marks.add(mark);
     });
-    groups.forEach((group) => {
-      group.reason = reason;
+    groups.forEach((group, key) => {
       if (group.removed) group.kind = KIND.removed;
       else group.kind = group.marks.size > 1 ? KIND.changed : KIND.added;
       group.reasonMark = group.marks.has('upstream') ? 'upstream' : 'local';
-      group.base = baseline && getBaseContent(group.baseRange, baseline);
+      group.base = bases?.get(key) ?? null;
     });
     return groups;
   }
@@ -736,25 +773,10 @@ export default function createRegionalDiff({ document }) {
       }
       return `${html}${block.outerHTML}`;
     }, '');
-    return blocks[0]?.block.isSection ? `${inner}</div>` : `<div>${inner}</div>`;
+    const html = blocks[0]?.block.isSection ? `${inner}</div>` : `<div>${inner}</div>`;
+    return { html, groups };
   }
 
-  /**
-   * Block-level three-way merge. Applies upstream (source) changes made since the
-   * base to the destination, keeping destination edits. When both sides changed
-   * the same region, the conflict is marked with `da-diff-*` markers in `html` and counted in
-   * `review`, or kept as the destination has it and counted as skipped (see README.md).
-   * @param {Object} params
-   * @param {String[]} params.base ordered block hashes of the source at the last rollout
-   * @param {Document} params.source the current upstream document
-   * @param {Document} params.dest the current destination document
-   * @param {String[]} [params.rejected] block hashes the author rejected in a merge review
-   * @param {String} params.site the DA site, used for link normalization
-   * @param {Object} params.config the translation config (equivalent fragment hostnames)
-   * @returns {Promise<{ html: String, skipped: Number, review: Boolean, removedUpstream: Number,
-   *   reordered: Boolean, swaps: String[], swapsAsBase: String[], sourceHashes: String[] }>}
-   *   sourceHashes is the next baseline. Other fields: see threeWayMerge.
-   */
   // Rejected items leave source lists that changed since the baseline, unless the page has them.
   async function withoutRejectedItems({
     source, dest, base, rejected, site, config,
@@ -783,46 +805,265 @@ export default function createRegionalDiff({ document }) {
     return removed ? copy : source;
   }
 
+  // An open card with the new upstream units as its source side. Its local side and base stay.
+  function refreshCard({ entry, upstream, group }) {
+    const parts = upstream.flatMap(({ block }) => [block].flat());
+    const els = entry.block;
+    if (parts.some((el) => el.isSection)) return null;
+    if (els.some((el) => el.getAttribute(GROUP_ATTR) !== group)) return null;
+    const locals = els.filter((el) => el.hasAttribute(ADDED_TAG));
+    const reason = els.map((el) => el.getAttribute('data-diff-reason')).find(Boolean)
+      || REASON.bothChanged;
+    let kind = KIND.removed;
+    if (parts.length) kind = locals.length ? KIND.changed : KIND.added;
+    const block = els.filter((el) => el.nodeName === BASE_TAG.toUpperCase())
+      .map((el) => el.cloneNode(true));
+    if (parts.length) {
+      const marker = createWrapper(DELETED_TAG);
+      setGroupAttrs(marker, {
+        id: group, side: SIDE.source, kind, reason,
+      });
+      parts.forEach((el) => marker.append(el.cloneNode(true)));
+      block.push(marker);
+    }
+    locals.forEach((el, idx) => {
+      const local = el.cloneNode(true);
+      local.removeAttribute('data-diff-reason');
+      setGroupAttrs(local, {
+        id: group, side: SIDE.local, kind, reason: parts.length || idx ? null : reason,
+      });
+      block.push(local);
+    });
+    if (!parts.length && !locals.length) return null;
+    block.fixed = true;
+    return { block, hash: entry.hash, refreshed: true };
+  }
+
+  const bare = ({ base, memo, version }) => record(base, memo, version);
+
+  // Records in page order: new and refreshed groups get placeholders, open groups keep theirs, and
+  // a group that is no longer on the page gets its old records back.
+  function finalRecords({ records, cards }, groups, html, pending) {
+    const open = new Set([...html.matchAll(/data-diff-group="([^"]+)"/g)].map(([, id]) => id));
+    const out = [];
+    const next = {};
+    const place = (id, entry) => {
+      if (next[id]) return;
+      out.push({ group: id });
+      next[id] = entry;
+    };
+    records.forEach((entry) => {
+      const { span, proposal, version } = cards.get(entry.card ?? entry.group) || {};
+      if ('card' in entry) place(groups.get(entry.card).id, { span, proposal, version });
+      else if (entry.refreshed) place(entry.group, { span, proposal, version });
+      else if (entry.group && open.has(entry.group) && pending[entry.group]) {
+        place(entry.group, pending[entry.group]);
+      } else if (!entry.marker) out.push(bare(entry));
+    });
+    return { records: out, pending: next };
+  }
+
+  /**
+   * Block-level three-way merge. Applies upstream (source) changes made since the base to the
+   * destination, keeping destination edits. When both sides changed the same region, the conflict
+   * is marked with `da-diff-*` markers in `html`, or kept as the destination has it and reported
+   * (see README.md).
+   * @param {Object} params
+   * @param {Object[]} [params.records] the sync state records, open groups expanded to their span
+   * @param {String[]} [params.base] ordered block hashes of the source, without records
+   * @param {Document} params.source the current upstream document
+   * @param {Document} params.dest the current destination document
+   * @param {String[]} [params.rejected] legacy review hashes of rejected list items
+   * @param {String} params.site the DA site, used for link normalization
+   * @param {Object} params.config the translation config (equivalent fragment hostnames)
+   * @param {Function} [params.loadVersionDoc] `async (id) => Document|null`, an upstream version
+   * @returns {Promise<Object>} `html`, the next `records` and `pending`, `keptLocal`,
+   *   `unmarkable`, and the fields of threeWayMerge
+   */
   async function smartMerge({
-    base, source, dest, rejected = [], site, config, baselineDoc = null, loadBaselineDoc = null,
-    reason = REASON.bothChanged, nextId = createGroupIds(dest),
+    base = [], records = base.map((hash) => record(hash)), source, dest, rejected = [], site,
+    config, loadVersionDoc = null, reason = REASON.bothChanged, nextId = createGroupIds(dest),
+    version = '', keptPolicy = 'skip', pending = {},
   }) {
     const withReviewHash = rejected.length > 0;
     const kept = await withoutRejectedItems({
-      source, dest, base, rejected, site, config,
+      source, dest, base: baseHashes(records), rejected, site, config,
     });
     const sourceBlocks = await getHashedBlocks(kept, { site, config, withReviewHash });
     const destBlocks = await getHashedBlocks(dest, { site, config });
-    const rejectedBlocks = sourceBlocks.filter(isRejectedBlock(rejected));
-    const {
-      blocks, skipped, review, removedUpstream, reordered, swaps, swapsAsBase, baseline,
-    } = threeWayMerge({
-      base,
+    const result = threeWayMerge({
+      records,
       source: sourceBlocks,
       dest: destBlocks,
-      rejected: new Set(rejectedBlocks.map(({ hash }) => hash)),
       fixed: new Set(destBlocks.filter(({ block }) => block.fixed).map(({ hash }) => hash)),
       mergeList: (lists) => mergeList({ ...lists, rejected }),
+      keptPolicy,
+      version,
+      pending,
+      refresh: refreshCard,
     });
-    let loaded = baselineDoc;
-    if (!loaded && loadBaselineDoc && blocks.some((entry) => entry.mark)) {
-      loaded = await loadBaselineDoc();
-    }
-    const baselineBlocks = loaded && await getHashedBlocks(loaded, { site, config });
+    const newCards = new Map([...result.cards]
+      .filter(([key]) => !result.records.some((entry) => entry.refreshed && entry.group === key)));
+    const bases = await cardBases(newCards, { loadVersionDoc, site, config });
+    const { html, groups } = buildHtmlFromBlocks(result.blocks, { nextId, reason, bases });
+    const pageChanged = result.blocks.some(({ mark, refreshed }) => mark || refreshed)
+      || result.blocks.map(({ hash }) => hash).join() !== destBlocks.map(({ hash }) => hash).join();
     return {
-      html: buildHtmlFromBlocks(blocks, {
-        nextId,
-        reason,
-        baseline: baselineBlocks && { aligned: alignBaseline(base, baselineBlocks) },
-      }),
-      skipped,
-      review: review > 0,
-      removedUpstream,
-      reordered,
-      swaps,
-      swapsAsBase,
-      sourceHashes: baseline,
+      html,
+      ...finalRecords(result, groups, html, pending),
+      keptLocal: result.keptLocal,
+      unmarkable: result.unmarkable,
+      review: result.review > 0,
+      removedUpstream: result.removedUpstream,
+      reordered: result.reordered,
+      swaps: result.swaps,
+      swapsAsBase: result.swapsAsBase,
+      sourceHashes: sourceBlocks.map(({ hash }) => hash),
+      newCards: newCards.size,
+      embedded: bases.size,
+      pageChanged,
     };
+  }
+
+  // The decisions of a sync state, applied to the source of a two-way merge: an upstream unit kept
+  // against with local content the page has is that content, a decided deletion is left out, and
+  // a decided local-only unit the page has is added after the upstream unit it follows.
+  async function applyDecisions({
+    source, target, records, site, config,
+  }) {
+    const copy = source.cloneNode(true);
+    const pool = records.filter(({ base, memo }) => base && memo !== base);
+    const decided = new Map();
+    const after = new Map();
+    if (!records.some(({ base, memo }) => memo !== base)) return { doc: copy, decided, after };
+    const blocks = await getHashedBlocks(copy, { site, config });
+    const onTarget = new Map((await getHashedBlocks(target, { site, config }))
+      .filter(({ block }) => !block.isSection).reverse().map((entry) => [entry.hash, entry]));
+    const clones = (hash) => [onTarget.get(hash).block].flat().map((el) => el.cloneNode(true));
+    let anchor = -1;
+    records.forEach((rec) => {
+      if (rec.base) {
+        const found = blocks.findIndex(({ hash }, idx) => idx > anchor && hash === rec.base);
+        if (found !== -1) anchor = found;
+      } else if (onTarget.has(rec.memo)) {
+        const last = anchor === -1 ? null : [blocks[anchor].block].flat().at(-1);
+        const parent = last?.isSection ? null : last?.parentNode;
+        const section = parent ?? copy.querySelector('main > div');
+        const next = parent ? last.nextSibling : section?.firstChild;
+        clones(rec.memo).forEach((el) => section?.insertBefore(el, next ?? null));
+        after.set(anchor, [...(after.get(anchor) || []), rec]);
+      }
+    });
+    blocks.forEach((entry, idx) => {
+      const at = pool.findIndex(({ base, memo }) => base === entry.hash
+        && (memo === null || onTarget.has(memo)));
+      if (entry.block.isSection || at === -1) return;
+      const [rec] = pool.splice(at, 1);
+      decided.set(idx, rec);
+      const els = [entry.block].flat();
+      if (rec.memo) {
+        clones(rec.memo).forEach((el) => els[0].parentNode.insertBefore(el, els[0]));
+        els.forEach((el) => el.remove());
+      } else {
+        els.forEach(removeFromSection);
+      }
+    });
+    return { doc: copy, decided, after };
+  }
+
+  function unitHashesOf(html, { site, config }) {
+    const wrapper = document.createElement('div');
+    wrapper.innerHTML = `<main><div>${html}</div></main>`;
+    normalizeLinks(wrapper, site, getEquivalentSites(config));
+    return getSmartBlockMap(wrapper).filter(({ block }) => !block.isSection).map(itemHash);
+  }
+
+  // The upstream units each group of a merge review offers: a marker's units, or a list's.
+  function offeredUnits(main, hashing) {
+    const units = [];
+    [...main?.children || []].forEach((section) => [...section.children].forEach((child) => {
+      const id = child.getAttribute(GROUP_ATTR);
+      if (child.nodeName === DELETED_TAG.toUpperCase() && id) {
+        units.push({ hashes: unitHashesOf(child.innerHTML, hashing), groups: [id] });
+        return;
+      }
+      if (!isList(child) || !child.querySelector(`[${GROUP_ATTR}]`)) return;
+      const items = [...child.children].map(listItem);
+      if (items.some((item) => !item)) return;
+      const list = child.cloneNode(false);
+      dropDiffAttrs(list);
+      items.filter(({ side }) => side !== ADDED).forEach(({ clean }) => list.append(clean));
+      units.push({ hashes: unitHashesOf(list.outerHTML, hashing), groups: groupIds([child]) });
+    }));
+    return units;
+  }
+
+  // Local units a merge review accepted, as local-only records after the upstream unit before.
+  async function acceptedRecords({
+    target, blocks, accepted, after, hashing,
+  }) {
+    if (!target || !accepted.length) return after;
+    const units = await getHashedBlocks(target, { ...hashing, withReviewHash: true });
+    const upstream = new Map(blocks.map(({ hash }, idx) => [hash, idx]).reverse());
+    const kept = new Map(after);
+    let anchor = -1;
+    units.forEach(({ hash, reviewHash: unit }) => {
+      if (upstream.has(hash)) anchor = Math.max(anchor, upstream.get(hash));
+      else if (accepted.includes(unit)) {
+        kept.set(anchor, [...(kept.get(anchor) || []), record(null, hash)]);
+      }
+    });
+    return kept;
+  }
+
+  /**
+   * The records of a two-way merge, in upstream order: every upstream unit as inherited, except
+   * decided records that still apply, and units offered in a group, which get its placeholder.
+   * Local units the legacy review accepted are recorded as local-only.
+   */
+  async function reviewRecords({
+    source, main = null, decided = new Map(), after: decidedAfter = new Map(), rejected = [],
+    accepted = [], target, version = '', site, config,
+  }) {
+    const hashing = { site, config };
+    const withReviewHash = rejected.length > 0;
+    const blocks = await getHashedBlocks(source, { ...hashing, withReviewHash });
+    const after = await acceptedRecords({
+      target, blocks, accepted, after: decidedAfter, hashing,
+    });
+    const onTarget = new Set(target ? await getBlockHashes({ doc: target, ...hashing }) : []);
+    const offered = offeredUnits(main, hashing);
+    const queues = new Map();
+    offered.forEach((unit) => unit.hashes
+      .forEach((hash) => queues.set(hash, [...(queues.get(hash) || []), unit])));
+    const records = [];
+    const pending = {};
+    const matched = new Set();
+    const open = (id) => {
+      if (pending[id]) return;
+      records.push({ group: id });
+      pending[id] = { span: [], proposal: [], version };
+    };
+    records.push(...(after.get(-1) || []));
+    blocks.forEach((entry, idx) => {
+      const { hash } = entry;
+      if (decided.has(idx)) {
+        records.push(decided.get(idx));
+      } else if (rejected.includes(entry.reviewHash) && !onTarget.has(hash)) {
+        records.push(record(hash, null, version));
+        matched.add(entry.reviewHash);
+      } else if (queues.get(hash)?.length) {
+        const { groups } = queues.get(hash).shift();
+        groups.forEach(open);
+        pending[groups[0]].span.push(record(hash, hash, version));
+        pending[groups[0]].proposal.push(hash);
+      } else {
+        records.push(record(hash, hash, version));
+      }
+      records.push(...(after.get(idx) || []));
+    });
+    offered.flatMap(({ groups }) => groups).forEach(open);
+    return { records, pending, matched: [...matched] };
   }
 
   async function regionalDiff(
@@ -855,6 +1096,8 @@ export default function createRegionalDiff({ document }) {
   return {
     normalizeLinks: async (...args) => normalizeLinks(...args),
     removeRejectedBlocks,
+    applyDecisions,
+    reviewRecords,
     getBlockHashes,
     getContentHashes,
     getReviewHashes,

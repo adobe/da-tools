@@ -125,23 +125,26 @@ describe('grouped diff markup', () => {
     ]);
   });
 
+  const versioned = async (base) => (await mergeEngine.getBlockHashes({
+    doc: toDoc(base), site, config,
+  })).map((hash) => ({ base: hash, memo: hash, version: 'v1' }));
+
   const smartMarkers = async ({
     base, source, dest, withBase = false,
   }) => {
-    const hashes = await mergeEngine.getBlockHashes({ doc: toDoc(base), site, config });
     const result = await mergeEngine.smartMerge({
-      base: hashes,
+      records: await versioned(base),
       source: toDoc(source),
       dest: toDoc(dest),
       site,
       config,
-      baselineDoc: withBase ? toDoc(base) : null,
+      loadVersionDoc: withBase ? async () => toDoc(base) : null,
     });
-    return { ...result, found: markers(result.html) };
+    return { ...result, found: markers(result.html), unmarkable: result.unmarkable.length };
   };
 
   it('offers both sides when both edited the same unit', async () => {
-    const { found, skipped, review } = await smartMarkers({
+    const { found, unmarkable, review } = await smartMarkers({
       base: '<div><p>A</p><p>B</p><p>C</p></div>',
       source: '<div><p>A</p><p>G</p><p>C</p></div>',
       dest: '<div><p>A</p><p>L</p><p>C</p></div>',
@@ -154,12 +157,12 @@ describe('grouped diff markup', () => {
         group: 'g1', side: 'local', kind: 'changed', reason: null,
       },
     ]);
-    expect(skipped).to.equal(0);
+    expect(unmarkable).to.equal(0);
     expect(review).to.equal(true);
   });
 
   it('marks a local unit that the source removed as a local-only group of kind removed', async () => {
-    const { found, skipped, removedUpstream } = await smartMarkers({
+    const { found, unmarkable, removedUpstream } = await smartMarkers({
       base: '<div><p>A</p><p>B</p><p>C</p></div>',
       source: '<div><p>A</p><p>C</p></div>',
       dest: '<div><p>A</p><p>L</p><p>C</p></div>',
@@ -167,7 +170,7 @@ describe('grouped diff markup', () => {
     expect(found).to.deep.equal([{
       group: 'g1', side: 'local', kind: 'removed', reason: 'both-changed',
     }]);
-    expect(skipped).to.equal(0);
+    expect(unmarkable).to.equal(0);
     expect(removedUpstream).to.equal(1);
   });
 
@@ -203,7 +206,7 @@ describe('grouped diff markup', () => {
   });
 
   it('gives each section its own group when the page added a section break inside a conflict', async () => {
-    const { html, skipped, review } = await smartMarkers({
+    const { html, unmarkable, review } = await smartMarkers({
       base: '<div><p>A</p><p>B</p><p>C</p></div>',
       source: '<div><p>A</p><p>B up</p><p>C up</p></div>',
       dest: '<div><p>A</p><p>B mine</p></div><div><p>C mine</p></div>',
@@ -214,7 +217,7 @@ describe('grouped diff markup', () => {
       + `<p da-diff-added="" data-diff-group="${id}" data-diff-kind="changed" data-diff-side="local">${mine}</p>`;
     expect(sortAttributes(html)).to.equal(sortAttributes(`<div><p>A</p>${group('g1', 'B', 'B up', 'B mine')}</div><div>${group('g2', 'C', 'C up', 'C mine')}</div>`));
     expect(sectionsPerGroup(html)).to.deep.equal([1, 1]);
-    expect(skipped).to.equal(0);
+    expect(unmarkable).to.equal(0);
     expect(review).to.equal(true);
   });
 
@@ -228,16 +231,16 @@ describe('grouped diff markup', () => {
     expect(withoutGroups(html)).to.equal('<div><p>A</p><da-diff-deleted data-mdast="ignore"><p>B up</p></da-diff-deleted><p da-diff-added="">B mine</p></div><div><p>C mine</p></div>');
   });
 
-  it('keeps the page and counts a skip when a conflict around a page-added section break cannot be split', async () => {
+  it('keeps the page and reports it as unmarkable when a conflict around a page-added section break cannot be split', async () => {
     const dest = '<div><p>A</p><p>B mine</p></div><div><p>C mine</p></div>';
-    const { html, found, skipped } = await smartMarkers({
+    const { html, found, unmarkable } = await smartMarkers({
       base: '<div><p>A</p><p>B</p><p>C</p></div>',
       source: '<div><p>A</p><p>X</p></div>',
       dest,
     });
     expect(found).to.deep.equal([]);
     expect(html).to.equal(dest);
-    expect(skipped).to.equal(1);
+    expect(unmarkable).to.equal(1);
   });
 
   it('offers only the units new to the page as a source-only group of kind added', async () => {
@@ -273,45 +276,53 @@ describe('grouped diff markup', () => {
     expect(withoutGroups(html)).to.equal('<div><p>A</p></div><div><p da-diff-added="">B local</p><p da-diff-added="">C</p></div>');
   });
 
-  it('keeps the page and counts a skip when the page deleted a unit the source edited', async () => {
-    const { html, found, skipped } = await smartMarkers({
+  it('offers a source edit of a unit the page deleted as a source-only group', async () => {
+    const { html, found, unmarkable } = await smartMarkers({
       base: '<div><p>A</p><p>B</p><p>C</p></div>',
       source: '<div><p>A</p><p>B2</p><p>C</p></div>',
       dest: '<div><p>A</p><p>C</p></div>',
     });
-    expect(found).to.deep.equal([]);
-    expect(html).to.equal('<div><p>A</p><p>C</p></div>');
-    expect(skipped).to.equal(1);
+    expect(found.map(({ side, kind }) => `${side}:${kind}`)).to.deep.equal(['source:added']);
+    expect(withoutGroups(html)).to.equal('<div><p>A</p><da-diff-deleted data-mdast="ignore"><p>B2</p></da-diff-deleted><p>C</p></div>');
+    expect(unmarkable).to.equal(0);
   });
 
-  it('keeps the page and counts a skip when the source change adds a section break', async () => {
-    const { html, found, skipped } = await smartMarkers({
+  it('keeps the page and reports it as unmarkable when the source change adds a section break', async () => {
+    const { html, found, unmarkable } = await smartMarkers({
       base: '<div><p>A</p><p>B</p><p>C</p></div>',
       source: '<div><p>A</p></div><div><p>B2</p><p>C</p></div>',
       dest: '<div><p>A</p><p>B local</p><p>C</p></div>',
     });
     expect(found).to.deep.equal([]);
     expect(html).to.equal('<div><p>A</p><p>B local</p><p>C</p></div>');
-    expect(skipped).to.equal(1);
+    expect(unmarkable).to.equal(1);
   });
 
-  it('keeps the page and counts a skip when both inserted at one spot and one holds a section break', async () => {
-    const { html, found, skipped } = await smartMarkers({
+  it('keeps the page and reports it as unmarkable when both inserted at one spot and one holds a section break', async () => {
+    const { html, found, unmarkable } = await smartMarkers({
       base: '<div><p>A</p><p>B</p></div>',
       source: '<div><p>A</p><p>Y</p></div><div><p>Z</p><p>B</p></div>',
       dest: '<div><p>A</p><p>N</p><p>B</p></div>',
     });
     expect(found).to.deep.equal([]);
     expect(html).to.equal('<div><p>A</p><p>N</p><p>B</p></div>');
-    expect(skipped).to.equal(1);
+    expect(unmarkable).to.equal(1);
   });
 
-  it('writes the base content of a conflict when the baseline page is given', async () => {
-    const baselineDoc = toDoc(conflict.base);
-    const base = await mergeEngine.getBlockHashes({ doc: baselineDoc, site, config });
+  it('writes the base content of a conflict from the version its records reference', async () => {
+    const loaded = [];
     const { html } = await mergeEngine.smartMerge({
-      base, source: toDoc(conflict.source), dest: toDoc(conflict.dest), site, config, baselineDoc,
+      records: await versioned(conflict.base),
+      source: toDoc(conflict.source),
+      dest: toDoc(conflict.dest),
+      site,
+      config,
+      loadVersionDoc: async (id) => {
+        loaded.push(id);
+        return toDoc(conflict.base);
+      },
     });
+    expect(loaded).to.deep.equal(['v1']);
     const result = doc(`<body><main>${html}</main></body>`);
     const baseEl = result.querySelector('da-diff-base');
     expect(baseEl.getAttribute('data-diff-group')).to.equal('g1');
@@ -320,15 +331,14 @@ describe('grouped diff markup', () => {
     expect(baseEl.nextElementSibling.nodeName).to.equal('DA-DIFF-DELETED');
   });
 
-  it('skips the base content when the baseline page does not match the stored baseline', async () => {
-    const base = await mergeEngine.getBlockHashes({ doc: toDoc(conflict.base), site, config });
+  it('skips the base content when the version does not have the recorded units', async () => {
     const { html } = await mergeEngine.smartMerge({
-      base,
+      records: await versioned(conflict.base),
       source: toDoc(conflict.source),
       dest: toDoc(conflict.dest),
       site,
       config,
-      baselineDoc: toDoc('<div><p>Other</p><p>B</p><p>C</p></div>'),
+      loadVersionDoc: async () => toDoc('<div><p>Other</p><p>B</p><p>C</p></div>'),
     });
     expect(html).to.include('da-diff-deleted');
     expect(html).to.not.include('da-diff-base');
@@ -339,7 +349,7 @@ describe('smartRollout with open markup', () => {
   const toDoc = (main, metadata) => mergeEngine.parse(page(main, metadata));
   const openGroup = '<da-diff-deleted data-mdast="ignore" data-diff-group="g1" data-diff-side="source" data-diff-kind="changed" data-diff-reason="both-changed"><p>A2</p></da-diff-deleted><p da-diff-added="" data-diff-group="g1" data-diff-side="local" data-diff-kind="changed">A local</p>';
 
-  it('keeps an open group as is and merges the rest', async () => {
+  it('refreshes the source side of an open group and merges the rest', async () => {
     const base = formatRolloutBase(PATH, await mergeEngine.getBlockHashes({ doc: toDoc('<div><p>A</p><p>B</p></div>'), site, config }));
     const result = await mergeEngine.smartRollout({
       source: toDoc('<div><p>A3</p><p>B2</p></div>'),
@@ -350,9 +360,10 @@ describe('smartRollout with open markup', () => {
     });
     const out = doc(`<body><main>${result.html}</main></body>`);
     expect(out.querySelectorAll('[data-diff-group="g1"]')).to.have.length(2);
-    expect(out.querySelector('da-diff-deleted').textContent).to.equal('A2');
+    expect(out.querySelector('da-diff-deleted').textContent).to.equal('A3');
+    expect(out.querySelector('[da-diff-added]').textContent).to.equal('A local');
     expect(out.querySelector('main > div').lastElementChild.outerHTML).to.equal('<p>B2</p>');
-    expect(result.skipped).to.equal(1);
+    expect(result.unmarkable).to.deep.equal([]);
   });
 
   it('clears an open group when the source now matches its local side', async () => {
@@ -365,7 +376,7 @@ describe('smartRollout with open markup', () => {
       config,
     });
     expect(result.html).to.equal('<div><p>A local</p><p>B2</p></div>');
-    expect(result.skipped).to.equal(0);
+    expect(result.unmarkable).to.deep.equal([]);
   });
 
   describe('open groups inside a list', () => {
@@ -388,7 +399,7 @@ describe('smartRollout with open markup', () => {
       const results = await Promise.all(added.map((item) => rollout(`<ul><li>A</li><li>B</li>${item}</ul>`, '<ul><li>A2</li><li>B</li></ul>')));
       results.forEach((result, idx) => {
         expect(result.html).to.equal(`<div><ul><li>A2</li><li>B</li>${added[idx]}</ul></div>`);
-        expect(result.skipped).to.equal(0);
+        expect(result.unmarkable).to.deep.equal([]);
       });
     });
 
@@ -396,14 +407,14 @@ describe('smartRollout with open markup', () => {
       const open = '<da-diff-deleted data-mdast="ignore" data-diff-group="g1" data-diff-side="source" data-diff-kind="changed"><li>B</li></da-diff-deleted><li da-diff-added="" data-diff-group="g1" data-diff-side="local" data-diff-kind="changed">B local</li>';
       const result = await rollout(`<ul><li>A</li>${open}</ul>`, '<ul><li>A2</li><li>B2</li></ul>');
       expect(result.html).to.equal(`<div><ul><li>A2</li>${open}</ul></div>`);
-      expect(result.skipped).to.equal(1);
+      expect(result.unmarkable).to.have.length(1);
     });
 
     it('keeps the list when its open markup does not match the baseline', async () => {
       const dest = '<ul><li>A</li><li>C</li><li><da-diff-added>Local</da-diff-added></li></ul>';
       const result = await rollout(dest, '<ul><li>A2</li><li>B</li></ul>');
       expect(result.html).to.equal(`<div>${dest}</div>`);
-      expect(result.skipped).to.equal(1);
+      expect(result.unmarkable).to.have.length(1);
     });
   });
 
@@ -652,13 +663,13 @@ describe('applyCopy', () => {
       expect(result.baseline).to.equal(null);
     });
 
-    it('records a baseline when asked', async () => {
+    it('records the sync state when asked', async () => {
       const source = page('<div><p>A</p></div>');
       const result = await copy({ source, behavior: 'overwrite', recordBaseline: true });
       const hashes = await mergeEngine.getBlockHashes({ doc: doc(source), site, config });
-      const expected = formatRolloutBase(PATH, hashes);
+      const expected = `1|${PATH}||${hashes.join(';')}|`;
       expect(result.baseline).to.equal(expected);
-      expect(metadataOf(result.html).rolloutbase.content.textContent).to.equal(expected);
+      expect(metadataOf(result.html).syncstate.content.textContent).to.equal(expected);
     });
 
     it('keeps the source baseline and order when a snapshot is involved', async () => {
@@ -712,7 +723,7 @@ describe('applyCopy', () => {
       });
       expect(result.report.outcome).to.equal('unchanged');
       expect(result.report.contentChanged).to.equal(false);
-      expect(metadataOf(result.html).rolloutbase.content.textContent).to.equal(result.baseline);
+      expect(metadataOf(result.html).syncstate.content.textContent).to.equal(result.baseline);
     });
 
     it('drops a stale baseline and order without recordBaseline', async () => {
@@ -776,7 +787,7 @@ describe('applyCopy', () => {
       expect(result.report.outcome).to.equal('needs-review');
       expect(result.report.reason).to.equal('no-baseline');
       expect(result.report.groups[0].reason).to.equal('no-baseline');
-      expect(result.baseline).to.match(/^\/org\/site\/page\.html\|/);
+      expect(result.baseline).to.match(/^1\|\/org\/site\/page\.html\|/);
     });
 
     it('applies a source change and keeps a local change on the next copy', async () => {
@@ -784,7 +795,9 @@ describe('applyCopy', () => {
       const result = await copy({ source: page('<div><p>A</p><p>B2</p></div>'), target: resolveAsMine(first.html), behavior: 'smart-overwrite' });
       expect(mainOf(result.html)).to.equal('<div><p>A local</p><p>B2</p></div>');
       expect(result.report.outcome).to.equal('written');
-      expect(result.report.counts).to.deep.equal({ applied: 1, keptLocal: 1, needsReview: 0 });
+      expect(result.report.counts).to.deep.equal({
+        applied: 1, localUnits: 1, keptLocal: 0, needsReview: 0, unmarkable: 0,
+      });
     });
 
     it('writes nothing when the source still matches the baseline', async () => {
@@ -887,12 +900,12 @@ describe('metadata key case', () => {
       .to.deep.equal([['rejectedHashes', 'aaa,bbb']]);
   });
 
-  it('keeps the spelling of an existing baseline row when it records a new baseline', async () => {
-    const target = page('<div><p>A</p></div>', { RolloutBase: `${PATH}|abcdef012345` });
+  it('keeps the spelling of an existing sync state row when it records a new one', async () => {
+    const target = page('<div><p>A</p></div>', { SyncState: `1|${PATH}||abcdef012345|` });
     const result = await copy({
       source, target, behavior: 'merge', recordBaseline: true,
     });
-    expect(rowsOf(result.html).map(([key]) => key)).to.deep.equal(['RolloutBase']);
+    expect(rowsOf(result.html).map(([key]) => key)).to.deep.equal(['SyncState']);
   });
 
   it('keeps the review rows\' spelling when it copies into an emptied page', async () => {
@@ -947,7 +960,7 @@ describe('markInSync', () => {
     const source = page('<div><p>A</p></div>');
     const result = await sync({ source, target: page('<div><p>A local</p></div>') });
     expect(result.sync).to.equal('marked');
-    expect(metadataOf(result.html).rolloutbase.content.textContent).to.equal(result.baseline);
+    expect(metadataOf(result.html).syncstate.content.textContent).to.equal(result.baseline);
     expect(mainOf(result.html)).to.equal('<div><p>A local</p></div>');
   });
 });

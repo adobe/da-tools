@@ -1,0 +1,207 @@
+/*
+ * Copyright 2026 Adobe. All rights reserved.
+ * This file is licensed to you under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License. You may obtain a copy
+ * of the License at http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under
+ * the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR REPRESENTATIONS
+ * OF ANY KIND, either express or implied. See the License for the specific language
+ * governing permissions and limitations under the License.
+ */
+import getElementMetadata from './metadata.js';
+import lcsMatches from './lcs.js';
+
+export const SYNC_STATE_KEY = 'syncstate';
+
+const FORMAT = '1';
+const NONE = '-';
+const HASH = /^[0-9a-f]{12}$/;
+const GROUP_ID = /^[\w.]+$/;
+
+const toPath = (path) => path.toLowerCase();
+const isSide = (value) => value === NONE || HASH.test(value);
+const sideOf = (value) => (value === NONE ? null : value);
+
+export const record = (base, memo = base, version = '') => ({
+  base, memo, version: base ? version : '',
+});
+
+function decode(text) {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return null;
+  }
+}
+
+function parseRecord(text, versions) {
+  const match = text.match(/^([^:@]+)(?::([^@]+))?(?:@(\d+))?$/);
+  if (!match) return null;
+  const [, base, memo = base, index = '0'] = match;
+  const version = versions[Number(index)];
+  if (!isSide(base) || !isSide(memo) || version === undefined) return null;
+  if (base === NONE && memo === NONE) return null;
+  return record(sideOf(base), sideOf(memo), version);
+}
+
+function parsePending(text, versions) {
+  const match = text.match(/^([^=]+)=([^>]*)>([^@]*)(?:@(\d+))?$/);
+  if (!match || !GROUP_ID.test(match[1])) return null;
+  const [, group, spanText, proposalText, index = '0'] = match;
+  const span = spanText ? spanText.split(',').map((rec) => parseRecord(rec, versions)) : [];
+  const proposal = proposalText ? proposalText.split(',') : [];
+  const version = versions[Number(index)];
+  if (span.some((rec) => !rec) || !proposal.every((hash) => HASH.test(hash))
+    || version === undefined) return null;
+  return [group, { span, proposal, version }];
+}
+
+/**
+ * Reads a `syncstate` value: `1|<path>|<version ids>|<records>|<pending>`.
+ * @param {String} value
+ * @param {String} [path] the page path; a state stored for another path is ignored
+ * @returns {{ path: String, records: Object[], pending: Object }|null}
+ */
+export function parseSyncState(value, path) {
+  const parts = typeof value === 'string' ? value.trim().split('|') : [];
+  if (parts.length !== 5 || parts[0] !== FORMAT) return null;
+  const [, statePath, versionText, recordText, pendingText] = parts;
+  if (path && toPath(statePath) !== toPath(path)) return null;
+  const versions = versionText.split(',').map(decode);
+  if (versions.some((version) => version === null)) return null;
+  const records = recordText ? recordText.split(';').map((text) => {
+    if (!text.startsWith('#')) return parseRecord(text, versions);
+    return GROUP_ID.test(text.slice(1)) ? { group: text.slice(1) } : null;
+  }) : [];
+  const entries = pendingText ? pendingText.split(';').map((text) => parsePending(text, versions)) : [];
+  if (records.some((rec) => !rec) || entries.some((entry) => !entry)) return null;
+  return { path: statePath, records, pending: Object.fromEntries(entries) };
+}
+
+function versionTable(records, pending) {
+  const counts = new Map();
+  [...records, ...pending.flatMap(({ span }) => span)].filter((rec) => rec.base)
+    .concat(pending)
+    .forEach(({ version = '' }) => counts.set(version, (counts.get(version) || 0) + 1));
+  const table = [...counts].sort(([, one], [, other]) => other - one).map(([version]) => version);
+  return table.length ? table : [''];
+}
+
+export function formatSyncState({ path, records, pending = {} }) {
+  const groups = records.filter((rec) => rec.group).map(({ group }) => group);
+  const entries = [...new Set(groups)].filter((group) => pending[group])
+    .map((group) => ({ group, ...pending[group] }));
+  const versions = versionTable(records, entries);
+  const at = (version = '') => {
+    const index = versions.indexOf(version);
+    return index > 0 ? `@${index}` : '';
+  };
+  const format = ({ base, memo, version }) => `${base ?? NONE}${
+    memo !== base ? `:${memo ?? NONE}` : ''}${base ? at(version) : ''}`;
+  const recordText = records.map((rec) => (rec.group ? `#${rec.group}` : format(rec))).join(';');
+  const pendingText = entries.map(({
+    group, span, proposal, version,
+  }) => `${group}=${span.map(format).join(',')}>${proposal.join(',')}${at(version)}`).join(';');
+  return [FORMAT, toPath(path), versions.map(encodeURIComponent).join(','), recordText, pendingText].join('|');
+}
+
+export function readSyncState(metadataEl, path) {
+  if (!metadataEl) return null;
+  const value = getElementMetadata(metadataEl)[SYNC_STATE_KEY]?.content.textContent;
+  return parseSyncState(value, path);
+}
+
+/**
+ * The records the merge reads: an open group's placeholder expands to its span, tagged with the
+ * group. A group that is no longer open expands untagged, so its old records come back.
+ */
+export function expandRecords({ records, pending }, open = null) {
+  return records.flatMap((rec) => {
+    if (!rec.group) return [rec];
+    const entry = pending[rec.group];
+    if (!entry) return [];
+    if (open && !open.has(rec.group)) return entry.span;
+    const tagged = entry.span.map((spanned) => ({ ...spanned, group: rec.group }));
+    return tagged.length ? tagged : [{ ...record(null, null), group: rec.group, marker: true }];
+  });
+}
+
+export const baseHashes = (records) => records.filter(({ base }) => base).map(({ base }) => base);
+
+export const COMMIT_REASON = Object.freeze({
+  open: 'open', openNeighbor: 'open-neighbor', neighborChanged: 'neighbor-changed',
+});
+
+// The proposals of the groups in one region, paired with its units by position. Section breaks
+// pair with an equal break, so a break the page added doesn't shift the content pairs.
+function pairRegion(entries, units, breaks) {
+  const proposal = entries.flatMap(({ entry }) => entry.proposal
+    .map((hash) => ({ hash, version: entry.version })));
+  const offered = proposal.filter(({ hash }) => !breaks.has(hash));
+  const offeredBreaks = proposal.filter(({ hash }) => breaks.has(hash));
+  let next = 0;
+  const paired = units.map((hash) => {
+    if (breaks.has(hash)) {
+      const at = offeredBreaks.findIndex((entry) => entry.hash === hash);
+      if (at === -1) return record(null, hash);
+      const [{ version }] = offeredBreaks.splice(at, 1);
+      return record(hash, hash, version);
+    }
+    const upstream = offered[next];
+    next += 1;
+    return upstream ? record(upstream.hash, hash, upstream.version) : record(null, hash);
+  });
+  return [...paired, ...[...offered.slice(next), ...offeredBreaks]
+    .map(({ hash, version }) => record(hash, null, version))];
+}
+
+/**
+ * Records the final content of resolved groups. The page's units are aligned with the memo side
+ * of the records; units that match their records are anchors, and a placeholder's region is the
+ * page units in the gap that holds it.
+ * @param {Object} state the sync state
+ * @param {String[]} units the page's unit hashes, as the next rollout computes them
+ * @param {{ open?: Set<String>, breaks?: Set<String> }} [page] groups that still have markers
+ *   on the page, and the hashes of its section breaks
+ * @returns {{ state: Object, committed: String[], pending: { group: String, reason: String }[] }}
+ */
+export function commitRecords(state, units, { open = new Set(), breaks = new Set() } = {}) {
+  const { records, pending } = state;
+  const memos = records.map((rec, idx) => ({ rec, idx }))
+    .filter(({ rec }) => !rec.group && rec.memo);
+  const anchors = [...lcsMatches(memos.map(({ rec }) => rec.memo), units)]
+    .map(([memo, unit]) => [memos[memo].idx, unit]);
+  const bounds = [[-1, -1], ...anchors, [records.length, units.length]];
+  const replaced = new Map();
+  const waiting = [];
+  bounds.slice(1).forEach(([end, unitEnd], idx) => {
+    const [start, unitStart] = bounds[idx];
+    const gap = records.slice(start + 1, end);
+    const placeholders = gap.filter(({ group }) => group && pending[group]);
+    const ready = placeholders.filter(({ group }) => !open.has(group));
+    if (!ready.length) return;
+    let reason = null;
+    if (ready.length < placeholders.length) reason = COMMIT_REASON.openNeighbor;
+    else if (gap.some((rec) => !rec.group && rec.memo)) reason = COMMIT_REASON.neighborChanged;
+    if (reason) {
+      ready.forEach(({ group }) => waiting.push({ group, reason }));
+      return;
+    }
+    const entries = ready.map(({ group }) => ({ group, entry: pending[group] }));
+    const paired = pairRegion(entries, units.slice(unitStart + 1, unitEnd), breaks);
+    entries.forEach(({ group }, at) => replaced.set(group, at ? [] : paired));
+  });
+  records.filter(({ group }) => group && pending[group] && open.has(group))
+    .forEach(({ group }) => waiting.push({ group, reason: COMMIT_REASON.open }));
+  const next = {
+    ...state,
+    records: records.flatMap((rec) => (rec.group && replaced.has(rec.group)
+      ? replaced.get(rec.group) : [rec])),
+    pending: Object.fromEntries(Object.entries(pending)
+      .filter(([group]) => !replaced.has(group))),
+  };
+  const at = (entry) => records.findIndex(({ group }) => group === entry.group);
+  waiting.sort((one, other) => at(one) - at(other));
+  return { state: next, committed: [...replaced.keys()], pending: waiting };
+}

@@ -167,7 +167,9 @@ describe('review hashes of list items and block groups', () => {
         rolloutbase: formatRolloutBase(PATH, base), rejectedHashes: itemHash(source, 'New'),
       });
       const result = await copy({ source, target, behavior: 'smart-overwrite' });
-      expect(result.html).to.equal(null);
+      expect(result.report.contentChanged).to.equal(false);
+      expect(result.html).to.include('syncstate');
+      expect(textOf(result.html)).to.not.include('New');
       expect(result.report.outcome).to.equal('needs-review');
       const unrejected = await copy({
         source,

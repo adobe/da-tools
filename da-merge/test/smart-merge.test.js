@@ -14,16 +14,24 @@ import { threeWayMerge } from '../src/index.js';
 
 const toBlocks = (str) => (str ? str.split(' ') : [])
   .map((hash) => ({ hash, block: hash.startsWith('|') ? { isSection: true } : {} }));
+// Records as tokens: `A` inherited, `A:L` kept against upstream, `A:-` a decided deletion.
+const toRecords = (str) => (str ? str.split(' ') : []).map((token) => {
+  const [base, memo = base] = token.split(':').map((side) => (side === '-' ? null : side));
+  return { base, memo, version: '' };
+});
+const fromRecords = (records) => records.map(({ base, memo, card }) => {
+  if (card !== undefined) return '#';
+  return base === memo ? base : `${base ?? '-'}:${memo ?? '-'}`;
+}).join(' ');
 const run = ({
-  base, source, dest, rejected,
+  base, source, dest, records,
 }) => {
-  const { blocks, skipped } = threeWayMerge({
-    base: base ? base.split(' ') : [],
+  const { blocks, unmarkable } = threeWayMerge({
+    ...(records ? { records: toRecords(records) } : { base: base ? base.split(' ') : [] }),
     source: toBlocks(source),
     dest: toBlocks(dest),
-    rejected: new Set(rejected ? rejected.split(' ') : []),
   });
-  return { result: blocks.map(({ hash }) => hash).join(' '), skipped };
+  return { result: blocks.map(({ hash }) => hash).join(' '), unmarkable: unmarkable.length };
 };
 
 describe('threeWayMerge', () => {
@@ -38,7 +46,7 @@ describe('threeWayMerge', () => {
     ['does not duplicate an insert the destination already has', 'A C', 'A X C', 'A X Y C', 'A X Y C', 0],
     ['applies a new duplicate of a localized block', 'A B C', 'A A B C', 'L B C', 'L A B C', 0],
     ['keeps a local deletion when upstream is unchanged', 'A B C', 'A B C', 'A C', 'A C', 0],
-    ['keeps a local deletion when upstream edited the block', 'A B C', 'A B2 C', 'A C', 'A C', 1],
+    ['offers an upstream edit of a block the page deleted', 'A B C', 'A B2 C', 'A C', 'A B2 C', 0],
     ['applies an upstream deletion of an unchanged block', 'A B C', 'A C', 'A B C', 'A C', 0],
     ['keeps a local edit of a block upstream deleted', 'A B C', 'A C', 'A L C', 'A L C', 0],
     ['merges against an empty base', '', 'N', 'L', 'L N', 0],
@@ -60,37 +68,26 @@ describe('threeWayMerge', () => {
     ['does not swap sections that only share blocks', '| A X | A Y', '| A Y | A Z', '| L X | A Y', '| L Y | A Z', 0],
   ];
 
-  cases.forEach(([name, base, source, dest, expected, skipped]) => {
+  cases.forEach(([name, base, source, dest, expected, unmarkable]) => {
     it(name, () => {
-      expect(run({ base, source, dest })).to.deep.equal({ result: expected, skipped });
+      expect(run({ base, source, dest })).to.deep.equal({ result: expected, unmarkable });
     });
   });
 
-  // Rejected blocks: as if upstream never had them (docs/rollout-smart-overwrite.md).
-  const rejectedCases = [
-    ['keeps a rejected upstream insert out', 'A C', 'A N C', 'A C', 'N', 'A C', 0],
-    ['keeps a rejected insert out when both sides insert at one spot', 'A C', 'A N C', 'A Y C', 'N', 'A Y C', 0],
-    ['applies upstream edits when other blocks are rejected', 'A B', 'A2 B', 'A B', 'X', 'A2 B', 0],
-    ['keeps an upstream insert next to a rejected one', 'A B', 'A N R B', 'A B', 'R', 'A N B', 0],
-    ['keeps the rest of an upstream section with a rejected block', 'A', 'A | N R', 'A', 'R', 'A | N', 0],
-    ['applies the rest of a replacement that holds a rejected block', 'A B C', 'A N R C', 'A B C', 'R', 'A N C', 0],
-    ['deletes a block upstream replaced with only rejected blocks', 'A B C', 'A R C', 'A B C', 'R', 'A C', 0],
-    ['applies upstream changes around a rejected edit next to a local edit', 'A B C', 'A2 B C', 'A B L', 'A2', 'B L', 0],
-    ['applies an upstream edit next to a rejected block left out earlier', 'A N B', 'A N2 R B', 'A N B', 'R', 'A N2 B', 0],
-    ['applies an upstream move next to a rejected insert on an unchanged page', 'A B C', 'A R C B', 'A B C', 'R', 'A C B', 0],
-    ['applies an upstream move to the end next to a rejected insert', 'A X B', 'R X A B', 'A X B', 'R', 'X A B', 0],
-    ['applies an upstream reorder when the rejected block was already received', 'R A B', 'R B A', 'R A B', 'R', 'R B A', 0],
-    ['treats a rejected block the page already received as content', 'A R B', 'A R B2', 'A R B', 'R', 'A R B2', 0],
-    ['keeps the author\'s block over a rejected edit a review recorded', 'A2 B', 'A2 B2', 'A B', 'A2', 'A B2', 0],
-    ['leaves out an extra copy of a rejected block the base already has', 'A R B', 'A R B R', 'A B', 'R', 'A B', 0],
-    ['leaves out a rejected block that replaced another upstream', 'A R B', 'A R R', 'A B', 'R', 'A', 0],
+  // Decided records: a decided deletion stays out, a kept unit stays, other upstream changes apply.
+  const recordCases = [
+    ['keeps a decided deletion out', 'A N:- C', 'A N C', 'A C', 'A C'],
+    ['keeps a decided deletion out when both sides insert next to it', 'A N:- C', 'A N Y C', 'A Z C',
+      'A Z Y C'],
+    ['applies upstream edits next to a decided deletion', 'A N:- B', 'A2 N B', 'A B', 'A2 B'],
+    ['keeps a unit kept against upstream', 'A2:L B', 'A2 B2', 'L B', 'L B2'],
+    ['keeps a local-only unit', 'A -:L B', 'A B2', 'A L B', 'A L B2'],
+    ['applies an upstream insert next to a local-only unit', 'A -:L B', 'A X B', 'A L B', 'A L X B'],
   ];
 
-  rejectedCases.forEach(([name, base, source, dest, rejected, expected, skipped]) => {
+  recordCases.forEach(([name, records, source, dest, expected]) => {
     it(name, () => {
-      expect(run({
-        base, source, dest, rejected,
-      })).to.deep.equal({ result: expected, skipped });
+      expect(run({ records, source, dest })).to.deep.equal({ result: expected, unmarkable: 0 });
     });
   });
 
@@ -98,56 +95,26 @@ describe('threeWayMerge', () => {
     .map((hash) => ({ hash, block: hash.startsWith('S') ? { isSection: true } : {} }));
   const hashesOf = (list) => list.map(({ hash }) => hash).join(' ');
 
-  it('leaves out a section that held only rejected blocks, also for later rollouts', () => {
-    const rejected = new Set(['R']);
-    const first = threeWayMerge({
-      base: ['S1', 'A'], source: sectioned('S1 A S2 R'), dest: sectioned('S1 A'), rejected,
+  it('records exactly what a page without local changes now has', () => {
+    const { blocks, records } = threeWayMerge({
+      base: ['B', 'Sx', 'A'], source: sectioned('R Sx B'), dest: sectioned('B Sx A'),
     });
-    expect(hashesOf(first.blocks)).to.equal('S1 A');
-    expect(first.baseline).to.deep.equal(['S1', 'A']);
-    const second = threeWayMerge({
-      base: first.baseline, source: sectioned('S1 A S2 N'), dest: first.blocks, rejected,
-    });
-    expect(hashesOf(second.blocks)).to.equal('S1 A S2 N');
+    expect(fromRecords(records)).to.equal(hashesOf(blocks));
   });
 
-  it('applies the section structure upstream has around a rejected block', () => {
-    const rejected = new Set(['R']);
-    const first = threeWayMerge({
-      base: ['S0', 'P', 'S1', 'A'], source: sectioned('S0 P S1 R S2 A'), dest: sectioned('S0 P S1 A'), rejected,
+  it('keeps the records of local edits and records applied changes', () => {
+    const { records } = threeWayMerge({
+      records: toRecords('A B C'), source: toBlocks('A B2 C D'), dest: toBlocks('L B C'),
     });
-    expect(hashesOf(first.blocks)).to.equal('S0 P S2 A');
-    expect(first.baseline).to.deep.equal(['S0', 'P', 'S2', 'A']);
-    const wrapper = threeWayMerge({
-      base: ['S', 'A', 'S', 'B'], source: sectioned('S A Sx R B'), dest: sectioned('S A S B'), rejected,
-    });
-    expect(hashesOf(wrapper.blocks)).to.equal('S A Sx B');
-  });
-
-  it('records exactly what a page without local changes now has as its next base', () => {
-    const { blocks: result, baseline } = threeWayMerge({
-      base: ['B', 'Sx', 'A'], source: sectioned('R Sx B'), dest: sectioned('B Sx A'), rejected: new Set(['R']),
-    });
-    expect(baseline).to.deep.equal(result.map(({ hash }) => hash));
-  });
-
-  it('keeps the page\'s own copy when upstream later removes a block next to a rejected one', () => {
-    const rejected = new Set(['R']);
-    const first = threeWayMerge({
-      base: ['A'], source: toBlocks('R L'), dest: toBlocks('A L'), rejected,
-    });
-    const second = threeWayMerge({
-      base: first.baseline, source: toBlocks('R'), dest: first.blocks, rejected,
-    });
-    expect(second.blocks.map(({ hash }) => hash)).to.include('L');
+    expect(fromRecords(records)).to.equal('A B2 C D');
   });
 
   it('records the merged upstream order so later upstream edits still apply', () => {
     const first = threeWayMerge({ base: ['A', 'B', 'C', 'D'], source: toBlocks('B C D A'), dest: toBlocks('L B C D') });
-    expect(first.baseline).to.deep.equal(['A', 'B', 'C', 'D']);
-    const second = threeWayMerge({ base: first.baseline, source: toBlocks('B2 C D A'), dest: first.blocks });
+    expect(fromRecords(first.records)).to.equal('A B C D');
+    const second = threeWayMerge({ records: first.records, source: toBlocks('B2 C D A'), dest: first.blocks });
     expect(second.blocks.map(({ hash }) => hash).join(' ')).to.equal('L B2 C D');
-    expect(second.skipped).to.equal(0);
+    expect(second.unmarkable).to.deep.equal([]);
   });
 
   it('keeps local content in its section on rollouts after tidying away an upstream section', () => {
@@ -155,12 +122,12 @@ describe('threeWayMerge', () => {
     const first = threeWayMerge({ ...start, dest: sectioned('S1 Hero') });
     expect(hashesOf(first.blocks)).to.equal('S1 Hero');
     const unchanged = threeWayMerge({
-      base: first.baseline, source: start.source, dest: sectioned('S1 Hero Local'),
+      records: first.records, source: start.source, dest: sectioned('S1 Hero Local'),
     });
     expect(hashesOf(unchanged.blocks)).to.equal('S1 Hero Local');
     const ownBreak = threeWayMerge({ ...start, dest: sectioned('S1 Hero S2 Local') });
     const later = threeWayMerge({
-      base: ownBreak.baseline, source: sectioned('S1 Hero S2 Banner Promo'), dest: ownBreak.blocks,
+      records: ownBreak.records, source: sectioned('S1 Hero S2 Banner Promo'), dest: ownBreak.blocks,
     });
     expect(hashesOf(later.blocks)).to.equal('S1 Hero S2 Banner Local');
   });
@@ -175,20 +142,20 @@ describe('threeWayMerge', () => {
 describe('threeWayMerge conflict reporting', () => {
   const report = ({ base, source, dest }) => {
     const {
-      blocks, skipped, review, removedUpstream, reordered,
+      blocks, unmarkable, review, removedUpstream, reordered,
     } = threeWayMerge({ base: base.split(' '), source: toBlocks(source), dest: toBlocks(dest) });
     const result = blocks.map(({ hash, mark }) => (mark ? `${hash}[${mark}]` : hash)).join(' ');
     return {
-      result, skipped, review, removedUpstream, reordered,
+      result, unmarkable: unmarkable.length, review, removedUpstream, reordered,
     };
   };
-  const counts = (skipped, review, removedUpstream = 0, reordered = false) => ({
-    skipped, review, removedUpstream, reordered,
+  const counts = (unmarkable, review, removedUpstream = 0, reordered = false) => ({
+    unmarkable, review, removedUpstream, reordered,
   });
 
   const cases = [
     ['marks both sides when both edited a block', 'A B C', 'A G C', 'A L C', 'A G[upstream] L[local] C', counts(0, 1)],
-    ['skips when the page deleted a block upstream edited', 'A B C', 'A B2 C', 'A C', 'A C', counts(1, 0)],
+    ['offers an upstream edit of a block the page deleted', 'A B C', 'A B2 C', 'A C', 'A B2[upstream] C', counts(0, 1)],
     ['marks the local block and reports when upstream deleted a block the page edited', 'A B C', 'A C', 'A L C', 'A L[local] C', counts(0, 1, 1)],
     ['marks a removed edited block when upstream also edits another block', 'A B C D', 'A C D2', 'A L C D', 'A L[local] C D2', counts(0, 1, 1)],
     ['marks the local copy and applies the insert when upstream moved and edited a block the page edited', 'A X B C', 'A B C X2', 'A Xl B C', 'A Xl[local] B C X2', counts(0, 1, 1)],
@@ -263,14 +230,20 @@ describe('threeWayMerge conflict reporting', () => {
     });
   });
 
-  it('records marked changes in the next base so they are not offered again', () => {
-    const base = ['A', 'B', 'C'];
+  it('keeps the old records of a card with its proposal, so a preserved card is not offered again', () => {
     const source = toBlocks('A2 Y B C');
-    const first = threeWayMerge({ base, source, dest: toBlocks('L B C') });
-    expect(first.baseline).to.deep.equal(['A2', 'Y', 'B', 'C']);
+    const first = threeWayMerge({ base: ['A', 'B', 'C'], source, dest: toBlocks('L B C') });
+    expect(fromRecords(first.records)).to.equal('# B C');
+    const [card] = first.cards.values();
+    expect(fromRecords(card.span)).to.equal('A');
+    expect(card.proposal).to.deep.equal(['A2', 'Y']);
+    const preserved = [{ base: 'A2', memo: 'L', version: '' }, { base: 'Y', memo: null, version: '' }];
     const resolved = first.blocks.filter(({ mark }) => mark !== 'upstream');
-    const second = threeWayMerge({ base: first.baseline, source, dest: resolved });
+    const second = threeWayMerge({
+      records: [...preserved, ...first.records.slice(1)], source, dest: resolved,
+    });
     expect(second.review).to.equal(0);
+    expect(second.keptLocal).to.deep.equal([]);
   });
 });
 
@@ -323,37 +296,12 @@ describe('threeWayMerge invariants (seeded random)', () => {
   const count = (list, token) => list.filter((t) => t === token).length;
   // The page if the author keeps every local version (upstream's offered blocks left out).
   const localKept = (blocks) => blocks.filter(({ mark }) => mark !== 'upstream').map(({ hash }) => hash);
-  // Reference for "upstream minus rejected blocks": extra copies beyond the base's go, and so do
-  // sections left holding nothing; one (the last) section stays if nothing remains.
-  const upstreamWithoutRejected = ({ base, source, rejected }) => {
-    const budget = new Map([...rejected].map((t) => [t, count(base, t)]));
-    const removed = source.map((t) => {
-      if (!rejected.has(t)) return false;
-      budget.set(t, budget.get(t) - 1);
-      return budget.get(t) < 0;
-    });
-    const sections = source.reduce((acc, t, idx) => {
-      if (t === '|' || !acc.length) acc.push([]);
-      acc[acc.length - 1].push(idx);
-      return acc;
-    }, []);
-    const kept = sections.flatMap((idxs) => {
-      const opens = source[idxs[0]] === '|';
-      const content = opens ? idxs.slice(1) : idxs;
-      const left = content.filter((idx) => !removed[idx]);
-      if (opens && content.length && !left.length) return [];
-      return (opens ? [idxs[0], ...left] : left).map((idx) => source[idx]);
-    });
-    return kept.length ? kept : source.filter((t) => t === '|').slice(-1);
-  };
   const opensEmpty = (list) => list
     .some((t, idx) => t === '|' && (idx === list.length - 1 || list[idx + 1] === '|'));
   const expectNoLossOrDuplicates = ({
-    base, source, dest, result, label, rejected = new Set(),
+    base, source, dest, result, label,
   }) => {
-    // A page whose upstream content was all rejected still keeps one (empty) section.
-    const allRejected = rejected.size > 0 && source.filter((t) => t !== '|').every((t) => rejected.has(t));
-    if (opensEmpty(result) && !allRejected) {
+    if (opensEmpty(result)) {
       expect(opensEmpty(dest) || opensEmpty(source), `no new empty sections: ${label}`).to.be.true;
     }
     new Set(result).forEach((token) => {
@@ -372,7 +320,8 @@ describe('threeWayMerge invariants (seeded random)', () => {
       const base = Array.from({ length: Math.floor(random() * 7) }, () => pick(['A', 'B', 'C', 'D', 'E', '|']));
       const source = mutate(base, 's');
       const dest = mutate(base, 'd');
-      const { blocks, skipped, review } = threeWayMerge({ base, source: toBlocks(source.join(' ')), dest: toBlocks(dest.join(' ')) });
+      const { blocks, unmarkable, review } = threeWayMerge({ base, source: toBlocks(source.join(' ')), dest: toBlocks(dest.join(' ')) });
+      const skipped = unmarkable.length;
       const result = localKept(blocks);
       const label = `base=${base} source=${source} dest=${dest} result=${result} skipped=${skipped}`;
       const same = (a, b) => a.join() === b.join();
@@ -397,112 +346,41 @@ describe('threeWayMerge invariants (seeded random)', () => {
     }
   });
 
-  it('never adds a rejected upstream block in 3000 random documents', () => {
+  it('reproduces its result from its own records in 3000 random documents', () => {
     for (let i = 0; i < 3000; i += 1) {
       const base = Array.from({ length: Math.floor(random() * 7) }, () => pick(['A', 'B', 'C', 'D', 'E', '|']));
+      const source = toBlocks(mutate(base, 's').join(' '));
+      const dest = toBlocks(mutate(base, 'd').join(' '));
+      const first = threeWayMerge({ base, source, dest });
+      // eslint-disable-next-line no-continue
+      if (first.review) continue;
+      const second = threeWayMerge({ records: first.records, source, dest: first.blocks });
+      const label = `base=${base} source=${source.map(({ hash }) => hash)} dest=${dest.map(({ hash }) => hash)}`;
+      // A move it put back can apply later, once the base no longer repeats the moved block.
+      const content = ({ blocks }) => blocks.map(({ hash }) => hash).sort();
+      expect(content(second), label).to.deep.equal(content(first));
+      expect(second.review, label).to.equal(0);
+      expect(second.unmarkable.length, label).to.equal(first.unmarkable.length);
+    }
+  });
+
+  it('never adds a decided deletion back in 3000 random documents', () => {
+    for (let i = 0; i < 3000; i += 1) {
+      const base = Array.from({ length: 1 + Math.floor(random() * 6) }, () => pick(['A', 'B', 'C', 'D', 'E', '|']));
+      const decided = new Set(base.filter((t) => t !== '|' && count(base, t) === 1 && random() < 0.5));
+      const records = base.map((t) => ({ base: t, memo: decided.has(t) ? null : t, version: '' }));
       const source = mutate(base, 's');
-      const dest = mutate(base, 'd');
-      const rejected = new Set(source.filter((t) => t.startsWith('s') && random() < 0.5));
-      const { blocks, skipped, review } = threeWayMerge({
-        base, source: toBlocks(source.join(' ')), dest: toBlocks(dest.join(' ')), rejected,
+      const dest = mutate(base.filter((t) => !decided.has(t)), 'd');
+      const { blocks } = threeWayMerge({
+        records, source: toBlocks(source.join(' ')), dest: toBlocks(dest.join(' ')),
       });
       const result = localKept(blocks);
-      const label = `base=${base} source=${source} dest=${dest} rejected=${[...rejected]} result=${result} skipped=${skipped}`;
-
-      expect(result.filter((t) => rejected.has(t)), `no rejected blocks: ${label}`).to.deep.equal([]);
-      expectNoLossOrDuplicates({
-        base, source, dest, result, label, rejected,
+      const label = `base=${base} decided=${[...decided]} source=${source} dest=${dest} result=${result}`;
+      decided.forEach((token) => {
+        expect(count(result, token), label).to.be.at.most(Math.max(0, count(source, token) - 1));
       });
-      dest.filter((t) => t !== '|' && !base.includes(t)).forEach((token) => {
-        expect(count(result, token), `local content kept: ${label}`).to.equal(count(dest, token));
-      });
-      if (skipped + review === 0) {
-        source.filter((t) => t !== '|' && !base.includes(t) && !rejected.has(t)).forEach((token) => {
-          expect(result, `applied when nothing skipped: ${label}`).to.include(token);
-        });
-      }
-    }
-  });
-
-  it('applies later upstream changes after rejections in 3000 random two-rollout sequences', () => {
-    for (let i = 0; i < 3000; i += 1) {
-      const base = Array.from({ length: Math.floor(random() * 7) }, () => pick(['A', 'B', 'C', 'D', '|']));
-      const source = mutate(base, 's').map((t) => (t.startsWith('s') && random() < 0.4 ? 'R' : t));
-      const dest = mutate(base, 'd');
-      const rejected = new Set(['R']);
-      const first = threeWayMerge({
-        base, source: toBlocks(source.join(' ')), dest: toBlocks(dest.join(' ')), rejected,
-      });
-      const later = source.map((t) => (t === 'R' ? fresh('n') : t));
-      const second = threeWayMerge({
-        base: first.baseline, source: toBlocks(later.join(' ')), dest: first.blocks, rejected,
-      });
-      const result = localKept(second.blocks);
-      const label = `base=${base} source=${source} dest=${dest} later=${later} result=${result}`;
-
-      if (second.skipped + second.review === 0) {
-        later.filter((t) => t.startsWith('n')).forEach((token) => {
-          expect(result, `later upstream block applied: ${label}`).to.include(token);
-        });
-      }
       dest.filter((t) => t.startsWith('d')).forEach((token) => {
         expect(count(result, token), `local content kept: ${label}`).to.equal(count(dest, token));
-      });
-      expect(count(result, 'R'), `rejected block stays out: ${label}`).to.be.at.most(count(dest, 'R'));
-    }
-  });
-
-  it('applies later edits next to a rejected block without skips in 3000 random pages', () => {
-    for (let i = 0; i < 3000; i += 1) {
-      const base = Array.from({ length: 2 + Math.floor(random() * 5) }, () => pick(['A', 'B', 'C', 'D', '|']));
-      const source = [...base];
-      source.splice(Math.floor(random() * (source.length + 1)), 0, 'R');
-      const rejected = new Set(['R']);
-      const first = threeWayMerge({
-        base, source: toBlocks(source.join(' ')), dest: toBlocks(base.join(' ')), rejected,
-      });
-      const later = source.map((t) => (t !== 'R' && t !== '|' && random() < 0.4 ? fresh('n') : t));
-      const second = threeWayMerge({
-        base: first.baseline, source: toBlocks(later.join(' ')), dest: first.blocks, rejected,
-      });
-      const label = `base=${base} source=${source} later=${later}`;
-      expect(second.skipped, `nothing skipped: ${label}`).to.equal(0);
-      const content = (list) => list.filter((t) => t !== 'R' && t !== '|');
-      expect(content(second.blocks.map(({ hash }) => hash)), label).to.deep.equal(content(later));
-    }
-  });
-
-  it('stays stable with rejected blocks the page may already have in 3000 random documents', () => {
-    for (let i = 0; i < 3000; i += 1) {
-      const base = Array.from({ length: Math.floor(random() * 7) }, () => pick(['A', 'B', 'C', 'R', '|']));
-      const source = mutate(base, 's').map((t) => (t.startsWith('s') && random() < 0.3 ? 'R' : t));
-      const dest = mutate(base, 'd');
-      const rejected = new Set(random() < 0.8 ? ['R'] : []);
-      const first = threeWayMerge({
-        base, source: toBlocks(source.join(' ')), dest: toBlocks(dest.join(' ')), rejected,
-      });
-      const result = localKept(first.blocks);
-      const label = `base=${base} source=${source} dest=${dest} rejected=${[...rejected]} result=${result}`;
-
-      const second = localKept(threeWayMerge({
-        base: first.baseline, source: toBlocks(source.join(' ')), dest: first.blocks, rejected,
-      }).blocks);
-      expectNoLossOrDuplicates({
-        base, source, dest, result, label, rejected,
-      });
-      if (rejected.has('R')) {
-        expect(count(result, 'R'), `new rejected block left out: ${label}`).to.be.at.most(count(dest, 'R'));
-        expect(count(second, 'R'), `still left out next time: ${label}`).to.be.at.most(count(dest, 'R'));
-      }
-      if (dest.join() === base.join()) {
-        expect(result, `unchanged page takes upstream minus rejected blocks: ${label}`)
-          .to.deep.equal(upstreamWithoutRejected({ base, source, rejected }));
-      }
-      if (dest.join() === base.join()) {
-        expect(first.baseline, `page without local changes equals its next base: ${label}`).to.deep.equal(result);
-      }
-      dest.filter((t) => t.startsWith('d')).forEach((token) => {
-        expect(count(second, token), `local content kept next time: ${label}`).to.equal(count(dest, token));
       });
     }
   });
