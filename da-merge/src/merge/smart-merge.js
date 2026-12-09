@@ -815,14 +815,34 @@ function mergeBlocks({
   };
 
   const fresh = (blocks) => blocks.map(({ hash }) => record(hash, hash, version));
+  let localRecords;
+  const localRecordsByBlock = () => {
+    if (!localRecords) {
+      const memos = stored.filter(({ memo }) => memo);
+      const matchesByMemo = lcsMatches(memos.map(({ memo }) => memo), toHashes(dest));
+      localRecords = new Map([...matchesByMemo].flatMap(([memo, block]) => (
+        memos[memo].base ? [] : [[dest[block], memos[memo]]]
+      )));
+    }
+    return localRecords;
+  };
   const cards = new Map();
   const clusterRecords = (resolved, { start, end }, tagged) => {
     const segment = records.segment(start, end);
     const trailing = records.trailing(start, end);
     const { outcome } = resolved;
     if (outcome === 'apply' || outcome === 'converge') return [...fresh(resolved.blocks), ...trailing];
-    const moves = outcome === 'skip' || (outcome === 'flag' && !segment.some(({ group }) => group));
-    if (moves) return [...keptRecords(resolved.upstream, resolved.blocks, version), ...trailing];
+    if (outcome === 'skip') {
+      return [...keptRecords(resolved.upstream, resolved.blocks, version), ...trailing];
+    }
+    if (outcome === 'flag' && !segment.some(({ group }) => group)) {
+      const rebuild = (retained) => {
+        const byBlock = localRecordsByBlock();
+        const local = resolved.blocks.filter((block) => !retained.has(byBlock.get(block)));
+        return keptRecords(resolved.upstream, local, version);
+      };
+      return [{ rebuild }, ...trailing];
+    }
     if (outcome === 'inserts') return fresh(resolved.upstream);
     if (outcome === 'besideKept') {
       return resolved.interleave(segment, (entry) => [{ block: entry }])
@@ -914,9 +934,10 @@ function mergeBlocks({
     base,
     next: toHashes(merged),
   }) : { swaps: [], swapsAsBase: [] };
+  const retained = new Set(out);
   return {
     blocks: result,
-    records: out,
+    records: out.flatMap((entry) => entry.rebuild?.(retained) ?? [entry]),
     cards,
     skipped: end.skipped,
     review: end.review,

@@ -740,6 +740,83 @@ describe('sync state', () => {
       expect(textOf(again.html ?? kept)).to.equal('AB localCD');
     });
 
+    const agendaBesidePreservedSection = async (count) => {
+      const intro = '<div><p>Title</p><p>Doors at 8</p><p>Register</p><p>Agenda</p></div>';
+      const program = `<div><p>Program</p>${'<p>Keynote</p>'.repeat(count)}</div>`;
+      const faq = '<div><p>FAQ</p><p>Bring a ticket</p></div>';
+      const transit = '<div><p>Transit</p><p>Take the train</p><p>Accessible entrance</p></div>';
+      const baseline = page(intro + program + faq + transit);
+      const first = await copy({ source: baseline, target: baseline, sourceVersion: 'v1' });
+      const removed = await copy({
+        source: page(intro.replace('Register', 'Register Thursday') + faq + transit),
+        target: first.html.replace('Register', 'Register Friday')
+          .replace('<p>Program</p>', '<p>Sydney program</p>'),
+        sourceVersion: 'v2',
+      });
+      expect(removed.report.groups).to.have.length(1);
+      const kept = resolve(removed.html, removed.report.groups[0].id, CHOICE.mine)
+        .replace('<p>Take the train</p>', '<p>Take the tram</p>');
+      const nextIntro = intro.replace('Register', 'Register Thursday')
+        .replace('<p>Doors at 8</p>', '<p>Doors at 7</p><p>Collect a badge</p>');
+      const nextFaq = faq.replace('<p>Bring a ticket</p>', '<p>Bring ID</p>');
+      const next = await copy({
+        source: page(nextIntro + nextFaq),
+        target: kept.replace('<p>Doors at 8</p>', '<p>Doors at 9</p>')
+          .replace('<p>FAQ</p>', '<p>Sydney FAQ</p>'),
+        sourceVersion: 'v3',
+      });
+      expect(next.report.groups).to.have.length(1);
+      const finalIntro = nextIntro.replace('<p>Agenda</p>', '<p>Browse the agenda</p><p>Download the schedule</p>');
+      const finalFaq = nextFaq.replace('<p>FAQ</p>', '<p>Prepare for Summit</p><p>Allow time for security</p>');
+      const source = page(finalIntro + finalFaq);
+      const agenda = await copy({
+        source,
+        target: next.html.replace('<p>Agenda</p>', '<p>Sydney agenda</p>'),
+        sourceVersion: 'v4',
+      });
+      expect(agenda.report.groups).to.have.length(2);
+      return { agenda, source };
+    };
+
+    [1, 2].forEach((count) => {
+      it(`records an agenda decision beside a preserved section (${count} keynote units)`, async () => {
+        const { agenda, source } = await agendaBesidePreservedSection(count);
+        const keynote = await unit('<p>Keynote</p>');
+        const [doors, schedule] = agenda.report.groups;
+        const keynoteRecords = stateOf(agenda.html).records.filter(({ memo }) => memo === keynote);
+        expect(keynoteRecords).to.have.length(count);
+        const accepted = resolveOnly(agenda.html, schedule.id, CHOICE.source);
+        const resolved = resolveOnly(accepted, doors.id, CHOICE.mine);
+        expect(v2Merge.diffSummary(resolved).groups).to.deep.equal([]);
+        const result = commit(resolved);
+        expect(result.pending).to.deep.equal([]);
+        expect(result.committed).to.deep.equal([doors.id, schedule.id]);
+        expect([...mainOf(result.html).querySelectorAll('p')]
+          .filter(({ textContent }) => textContent === 'Keynote')).to.have.length(count);
+        const repeat = await copy({ source, target: result.html, sourceVersion: 'v4' });
+        expect(repeat.report.groups).to.deep.equal([]);
+        expect(repeat.report.outcome).to.equal(OUTCOME.unchanged);
+      });
+    });
+
+    it('keeps moved local-only records when their original range is replaced', async () => {
+      const units = ['L', 'M', 'N'];
+      const hashes = await Promise.all(units.map((text) => unit(`<p>${text}</p>`)));
+      const local = hashes.map((hash) => rec(null, hash));
+      const target = withState(
+        '<div><p>A</p><p>B</p><p>C</p><p>D</p><p>L</p><p>M</p><p>N</p></div>',
+        [rec(H.S), rec(H.A), rec(H.B), ...local, rec(H.C), rec(H.D)],
+      );
+      const result = await copy({
+        source: page('<div><p>A</p><p>X</p><p>D</p><p>E</p></div><div><p>F</p></div>'),
+        sourceVersion: 'v2',
+        target,
+      });
+      expect(textOf(result.html)).to.equal('AXDLMN');
+      const memos = stateOf(result.html).records.map(({ memo }) => memo);
+      expect(memos.filter((memo) => hashes.includes(memo))).to.deep.equal(hashes);
+    });
+
     it('leaves an entry pending when the author also deleted a neighbor, and offers it again', async () => {
       const card = await conflict();
       const resolved = resolveOnly(card.html, 'g1', CHOICE.neither).replace('<p>B</p>', '');
