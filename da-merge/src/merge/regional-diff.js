@@ -850,6 +850,18 @@ export default function createRegionalDiff({ document }) {
     });
   }
 
+  function splitCard({ entry }) {
+    const parts = entry.block.reduce((acc, el) => {
+      const group = el.getAttribute?.(GROUP_ATTR);
+      if (!acc || !group) return null;
+      if (acc.at(-1)?.group === group) acc.at(-1).els.push(el);
+      else if (acc.some((part) => part.group === group)) return null;
+      else acc.push({ group, els: [el] });
+      return acc;
+    }, []);
+    return parts?.map(({ group, els }) => ({ group, entry: { block: els, hash: smartHash(els) } }));
+  }
+
   const bare = ({ base, memo, version }) => record(base, memo, version);
 
   // Records in page order: new and refreshed groups get placeholders, open groups keep theirs, and
@@ -913,6 +925,7 @@ export default function createRegionalDiff({ document }) {
       pending,
       refresh: refreshCard,
       withdraw: withdrawCard,
+      splitGroups: splitCard,
     });
     const newCards = new Map([...result.cards]
       .filter(([key]) => !result.records.some((entry) => entry.refreshed && entry.group === key)));

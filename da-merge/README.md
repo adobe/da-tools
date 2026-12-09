@@ -283,7 +283,7 @@ const { committed, pending } = engine.commitReview({
 
 `commitReview` reads the `syncstate` in `metadata` and the page in `state.doc` (or `doc`). For each pending group with no markers left on the page:
 
-1. It hashes the page's units as the next rollout does (`site` and `config` normalize links), and aligns them with the records' memo side. Units that match their records are anchors. The group's region is the page's units in the gap that holds its placeholder.
+1. It hashes the page's units as the next rollout does (`site` and `config` normalize links), and aligns them with the records' memo side. Units that match their records are anchors. The group's region is the page's units in the gap that holds its placeholder. When the gap also holds records the author edited, the first and last units go to them, one per record, and their records stay as they are.
 2. It pairs the proposal with the region's units by position: equal units (p, p), different ones (p, l), extra proposal units (p, -), extra local units (-, l). Section breaks pair only with equal breaks.
 3. It replaces the placeholder with these records and removes the pending entry.
 
@@ -303,7 +303,7 @@ The choice clicked doesn't matter. Only the final content does:
 |---|---|
 | `open` | The group still has markers |
 | `open-neighbor` | Resolved, but an open group shares its region |
-| `neighbor-changed` | Resolved, but the author also edited a unit next to it. The next rollout offers it again. |
+| `neighbor-changed` | Resolved, but the author also deleted a unit next to it, or edited one between two groups. The next rollout offers it again. |
 
 All writes run in one `transact(fn)`, so a Yjs undo manager makes the commit one undo step. Add the metadata map to the undo manager's scope. Groups that are never committed keep their pending entries (see [Merge model](#merge-model)).
 

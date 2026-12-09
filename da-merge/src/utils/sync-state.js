@@ -164,7 +164,7 @@ function pairRegion(entries, units, breaks) {
 /**
  * Records the final content of resolved groups. The page's units are aligned with the memo side
  * of the records; units that match their records are anchors, and a placeholder's region is the
- * page units in the gap that holds it.
+ * page units in the gap that holds it, less one unit for each edited record before and after it.
  * @param {Object} state the sync state
  * @param {String[]} units the page's unit hashes, as the next rollout computes them
  * @param {{ open?: Set<String>, breaks?: Set<String> }} [page] groups that still have markers
@@ -186,15 +186,24 @@ export function commitRecords(state, units, { open = new Set(), breaks = new Set
     const placeholders = gap.filter(({ group }) => group && pending[group]);
     const ready = placeholders.filter(({ group }) => !open.has(group));
     if (!ready.length) return;
+    const first = gap.indexOf(placeholders[0]);
+    const last = gap.indexOf(placeholders[placeholders.length - 1]);
+    const neighbors = gap.map((rec, at) => ({ rec, at }))
+      .filter(({ rec }) => !rec.group && rec.memo);
+    const before = neighbors.filter(({ at }) => at < first).length;
+    const after = neighbors.filter(({ at }) => at > last).length;
+    const gapUnits = units.slice(unitStart + 1, unitEnd);
     let reason = null;
     if (ready.length < placeholders.length) reason = COMMIT_REASON.openNeighbor;
-    else if (gap.some((rec) => !rec.group && rec.memo)) reason = COMMIT_REASON.neighborChanged;
+    else if (before + after < neighbors.length || before + after > gapUnits.length) {
+      reason = COMMIT_REASON.neighborChanged;
+    }
     if (reason) {
       ready.forEach(({ group }) => waiting.push({ group, reason }));
       return;
     }
     const entries = ready.map(({ group }) => ({ group, entry: pending[group] }));
-    const paired = pairRegion(entries, units.slice(unitStart + 1, unitEnd), breaks);
+    const paired = pairRegion(entries, gapUnits.slice(before, gapUnits.length - after), breaks);
     entries.forEach(({ group }, at) => replaced.set(group, at ? [] : paired));
   });
   records.filter(({ group }) => group && pending[group] && open.has(group))

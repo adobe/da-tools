@@ -380,6 +380,67 @@ const changesBreaks = ({ hunk, context }) => hunk.blocks.some(hasBreak)
   || (indexesOf(hunk).some(context.isBaseBreak)
     && (hunk.blocks.length > 0 || !deletesSections(hunk, context)));
 
+function groupRanges({ cluster, context }) {
+  const ranges = new Map();
+  let idx = cluster.start;
+  const placed = context.records.segment(cluster.start, cluster.end).every((entry) => {
+    if (!entry.group) return !entry.base;
+    const range = ranges.get(entry.group) ?? { from: idx, to: idx };
+    if (range.to !== idx) return false;
+    if (entry.base) {
+      idx += 1;
+      range.to = idx;
+    }
+    ranges.set(entry.group, range);
+    return true;
+  });
+  return placed ? ranges : null;
+}
+
+function openPart({
+  group, entry, range, hunks, context,
+}) {
+  const upstreamBlocks = destRange({
+    start: range.from, end: range.to, hunks, dest: context.upstream, toDest: context.toSource,
+  });
+  const upstream = toHashes(upstreamBlocks).join();
+  const local = context.withdraw({ entry, group });
+  if (!local) return null;
+  if (toHashes(local).join() === upstream) return { group, blocks: upstreamBlocks, outcome: 'cleared' };
+  if (context.pending[group].proposal.join() === upstream) return { group, blocks: [entry], outcome: 'keep' };
+  if (context.base.slice(range.from, range.to).join() === upstream) {
+    return { group, blocks: local, outcome: 'withdrawn' };
+  }
+  const refreshed = context.refresh?.({ entry, upstream: upstreamBlocks, group });
+  return refreshed && {
+    group, blocks: [refreshed], outcome: 'refresh', proposal: upstreamBlocks,
+  };
+}
+
+function splitOpen({ cluster, context, destBlocks }) {
+  const [card] = destBlocks;
+  if (!context.splitGroups || !context.withdraw || destBlocks.length !== 1
+    || !context.fixed.has(card.hash)) return null;
+  const units = context.splitGroups({ entry: card });
+  const ranges = groupRanges({ cluster, context });
+  if (!units || !ranges || units.map(({ group }) => group).join() !== [...ranges.keys()].join()
+    || units.some(({ group }) => !context.pending[group])) return null;
+  const owns = ({ from, to }, { start, end }) => (start < end
+    ? from <= start && end <= to : (from < start && start < to) || (from === to && start === from));
+  const sourceHunks = cluster.sourceHunks ?? [];
+  if (sourceHunks.some((hunk) => [...ranges.values()]
+    .filter((range) => owns(range, hunk)).length !== 1)) return null;
+  const parts = units.map(({ group, entry }) => {
+    const range = ranges.get(group);
+    return openPart({
+      group, entry, range, hunks: sourceHunks.filter((hunk) => owns(range, hunk)), context,
+    });
+  });
+  if (parts.some((part) => !part)) return null;
+  if (parts.every(({ outcome }) => outcome === 'keep')) return { blocks: destBlocks, outcome: 'keep' };
+  return { blocks: parts.flatMap(({ blocks }) => blocks), outcome: 'split', parts };
+}
+
 // A conflict offers upstream's new units beside the page's version (see README.md).
 function resolveOpen({
   cluster, context, destBlocks, upstreamBlocks, unmarkable,
@@ -403,7 +464,9 @@ function resolveOpen({
       removedUpstream: merged.removedUpstream,
     };
   }
-  if (destBlocks.length !== 1 || ids.length !== 1) return unmarkable;
+  if (destBlocks.length !== 1 || ids.length !== 1) {
+    return splitOpen({ cluster, context, destBlocks }) ?? unmarkable;
+  }
   const [card] = destBlocks;
   const [group] = ids;
   const proposal = context.pending[group]?.proposal ?? card.upstreamSide;
@@ -477,12 +540,13 @@ function withdrawOpen({ cluster, context, destBlocks }) {
   const [card] = destBlocks;
   if (!context.withdraw || destBlocks.length !== 1 || !context.fixed.has(card.hash)) return null;
   const [group, ...others] = card.groups ?? [];
+  if (others.length) return splitOpen({ cluster, context, destBlocks });
   const upstreamBlocks = destRange({
     ...cluster, hunks: [], dest: context.upstream, toDest: context.toSource,
   });
   const upstream = toHashes(upstreamBlocks).join();
   const entry = context.pending[group];
-  if (!entry || others.length || entry.proposal.join() === upstream) return null;
+  if (!entry || entry.proposal.join() === upstream) return null;
   if (card.local?.join() === upstream) {
     return { blocks: upstreamBlocks, outcome: 'cleared', groups: [group] };
   }
@@ -616,7 +680,7 @@ const othersTagged = (records, groups = []) => records
 
 function mergeBlocks({
   base, records: stored, source, dest, applyMoves, fixed = new Set(), mergeList = null,
-  keptPolicy, version, pending, refresh, withdraw,
+  keptPolicy, version, pending, refresh, withdraw, splitGroups,
 }) {
   const {
     blocks: merged, matches, applied, reverted,
@@ -657,6 +721,7 @@ function mergeBlocks({
     pending,
     refresh,
     withdraw,
+    splitGroups,
   };
   const resolve = (cluster, group, emitted) => {
     const resolved = resolveCluster({ cluster, context, emitted });
@@ -696,6 +761,22 @@ function mergeBlocks({
         span: untagged(segment, group), proposal: toHashes(resolved.proposal), version,
       });
       return [{ group, refreshed: true }, ...othersTagged(segment, [group])];
+    }
+    if (outcome === 'split') {
+      const done = new Set();
+      return segment.flatMap((entry) => {
+        const part = resolved.parts.find(({ group }) => group === entry.group);
+        if (!part) return [entry];
+        if (done.has(part.group)) return [];
+        done.add(part.group);
+        const own = segment.filter(({ group }) => group === part.group);
+        if (part.outcome === 'cleared') return fresh(part.blocks);
+        if (part.outcome !== 'refresh') return own;
+        cards.set(part.group, {
+          span: untagged(own, part.group), proposal: toHashes(part.proposal), version,
+        });
+        return [{ group: part.group, refreshed: true }];
+      });
     }
     if (outcome === 'card') {
       const keys = [...new Set(tagged.filter(({ mark }) => mark).map(({ group }) => group))];
@@ -811,7 +892,7 @@ const keepsApplied = ({ tried, plain, pageOnly }) => {
 export default function threeWayMerge({
   base: hashes = [], records = hashes.map((hash) => record(hash)), source, dest,
   fixed = new Set(), mergeList = null, keptPolicy = 'skip', version = '', pending = {},
-  refresh = null, withdraw = null,
+  refresh = null, withdraw = null, splitGroups = null,
 }) {
   const base = records.filter((entry) => entry.base).map((entry) => entry.base);
   const baseKey = base.join();
@@ -834,7 +915,18 @@ export default function threeWayMerge({
   if (toHashes(dest).join() === baseKey) return clean(source);
   if (upstream.join() === toHashes(dest).join()) return clean(dest);
   const params = {
-    base, records, source, dest, fixed, mergeList, keptPolicy, version, pending, refresh, withdraw,
+    base,
+    records,
+    source,
+    dest,
+    fixed,
+    mergeList,
+    keptPolicy,
+    version,
+    pending,
+    refresh,
+    withdraw,
+    splitGroups,
   };
   const tried = mergeBlocks({ ...params, applyMoves: true });
   const plain = tried.applied.length ? mergeBlocks(params) : tried;
