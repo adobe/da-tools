@@ -208,6 +208,36 @@ describe('sync state', () => {
       expect(quiet.report.outcome).to.equal(OUTCOME.needsReview);
     });
 
+    it('withdraws an open card when upstream returns to the base, keeping the local side', async () => {
+      const card = await conflict();
+      const refreshed = await copy({ source: page('<div><p>A3</p><p>B</p><p>C</p></div>'), target: card.html, sourceVersion: 'v3' });
+      expect(mainOf(refreshed.html).querySelector('da-diff-deleted').textContent).to.equal('A3');
+      expect(stateOf(refreshed.html).pending.g1)
+        .to.deep.equal({ span: [rec(H.A, H.A, 'v1')], proposal: [H.A3], version: 'v3' });
+      await Promise.all([card.html, refreshed.html].map(async (html) => {
+        const result = await copy({ source: page(BASE), target: html, sourceVersion: 'v4' });
+        expect(result.report.outcome).to.equal(OUTCOME.written);
+        expect(result.report.counts.needsReview).to.equal(0);
+        expect(mainOf(result.html).innerHTML).to.equal('<div><p>A local</p><p>B</p><p>C</p></div>');
+        expect(stateOf(result.html)).to.deep.include({
+          records: [rec(H.S, H.S, 'v1'), rec(H.A, H.A, 'v1'), rec(H.B, H.B, 'v1'), rec(H.C, H.C, 'v1')],
+          pending: {},
+        });
+        const again = await copy({ source: page(BASE), target: result.html, sourceVersion: 'v4' });
+        expect(again.html).to.equal(null);
+      }));
+    });
+
+    it('withdraws an open card upstream no longer changes while it changes another unit', async () => {
+      const card = await conflict();
+      const result = await copy({ source: page('<div><p>A</p><p>B</p><p>C2</p></div>'), target: card.html, sourceVersion: 'v3' });
+      expect(result.report.counts.needsReview).to.equal(0);
+      expect(mainOf(result.html).innerHTML).to.equal('<div><p>A local</p><p>B</p><p>C2</p></div>');
+      const { records, pending } = stateOf(result.html);
+      expect(records.slice(0, 3)).to.deep.equal([rec(H.S, H.S, 'v1'), rec(H.A, H.A, 'v1'), rec(H.B, H.B, 'v1')]);
+      expect(pending).to.deep.equal({});
+    });
+
     it('clears an open card when upstream now equals its local side', async () => {
       const card = await conflict();
       const result = await copy({ source: page('<div><p>A local</p><p>B</p><p>C</p></div>'), target: card.html, sourceVersion: 'v3' });
@@ -385,6 +415,55 @@ describe('sync state', () => {
         const stored = withState('<div><p>Intro</p><p>Mine</p></div>', [rec(H.S), rec(H.Intro)]);
         const result = await copy({ source, target: stored, behavior: 'merge' });
         expect(result.html).to.not.include(SYNC_STATE_KEY);
+      });
+
+      describe('a card with only a local side', () => {
+        const merge = (html) => copy({
+          source: page('<div><p>A</p><p>B</p></div>'),
+          target: html,
+          behavior: 'merge',
+          recordBaseline: true,
+          sourceVersion: 'v1',
+        });
+        const units = {
+          paragraph: '<p>X</p>',
+          block: '<div class="note"><div><div>X</div></div></div>',
+          'block group': '<div class="block-group-start"><div><div>start</div></div></div><p>X</p><div class="block-group-end"><div><div>end</div></div></div>',
+        };
+
+        Object.entries(units).forEach(([name, local]) => {
+          it(`gets a placeholder, so a preserved local-only ${name} is not offered again`, async () => {
+            const first = await merge(page(`<div>${local}<p>A</p><p>B</p></div>`));
+            const [{ id }, ...others] = first.report.groups;
+            expect(others).to.deep.equal([]);
+            const { records, pending } = stateOf(first.html);
+            expect(records.findIndex(({ group }) => group === id)).to.equal(1);
+            expect(pending[id]).to.deep.equal({ span: [], proposal: [], version: 'v1' });
+            const committed = commit(resolveOnly(first.html, id, CHOICE.mine));
+            expect(committed.committed).to.deep.equal([id]);
+            const again = await merge(committed.html);
+            expect(again.report.counts.needsReview).to.equal(0);
+            expect(textOf(again.html ?? committed.html)).to.include('X');
+          });
+        });
+
+        it('records the local-only unit at its position, and nothing once it is accepted away', async () => {
+          const first = await merge(page('<div><p>X</p><p>A</p><p>B</p></div>'));
+          expect(stateOf(first.html)).to.deep.include({
+            records: [rec(H.S, H.S, 'v1'), { group: 'g1' }, rec(H.A, H.A, 'v1'), rec(H.B, H.B, 'v1')],
+            pending: { g1: { span: [], proposal: [], version: 'v1' } },
+          });
+          const preserved = commit(resolveOnly(first.html, 'g1', CHOICE.mine));
+          expect(stateOf(preserved.html).records[1]).to.deep.equal(rec(null, H.X));
+          const accepted = commit(resolveOnly(first.html, 'g1', CHOICE.source));
+          expect(accepted.committed).to.deep.equal(['g1']);
+          expect(textOf(accepted.html)).to.not.include('X');
+          expect(stateOf(accepted.html).records)
+            .to.deep.equal([rec(H.S, H.S, 'v1'), rec(H.A, H.A, 'v1'), rec(H.B, H.B, 'v1')]);
+          const again = await merge(accepted.html);
+          expect(again.html).to.equal(null);
+          expect(again.report.counts.needsReview).to.equal(0);
+        });
       });
     });
   });

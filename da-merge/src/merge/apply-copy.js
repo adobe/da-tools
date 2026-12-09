@@ -318,7 +318,7 @@ export default function createApplyCopy({
           ...hashing,
         });
         baseline = formatSyncState({ path, ...next });
-        const dropKeys = state ? REVIEW_KEYS : ['acceptedhashes'];
+        const dropKeys = ['acceptedhashes'];
         const stale = baseline !== storedState(metadataEl)
           || [ROLLOUT_BASE_KEY, ROLLOUT_ORDER_KEY, ...dropKeys].some((key) => key in stored);
         if (stale) html = withSyncStateRow(target, baseline, { dropKeys });

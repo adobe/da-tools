@@ -10,6 +10,7 @@
  * governing permissions and limitations under the License.
  */
 import { hashContent } from '../utils/hashes.js';
+import lcsMatches from '../utils/lcs.js';
 import { baseHashes, record } from '../utils/sync-state.js';
 import threeWayMerge from './smart-merge.js';
 import {
@@ -839,6 +840,16 @@ export default function createRegionalDiff({ document }) {
     return { block, hash: entry.hash, refreshed: true };
   }
 
+  function withdrawCard({ entry, group }) {
+    const els = entry.block;
+    if (els.some((el) => el.getAttribute(GROUP_ATTR) !== group)) return null;
+    return els.filter((el) => el.hasAttribute(ADDED_TAG)).map((el) => {
+      const block = el.cloneNode(true);
+      dropDiffAttrs(block);
+      return { block, hash: smartHash(block) };
+    });
+  }
+
   const bare = ({ base, memo, version }) => record(base, memo, version);
 
   // Records in page order: new and refreshed groups get placeholders, open groups keep theirs, and
@@ -901,6 +912,7 @@ export default function createRegionalDiff({ document }) {
       version,
       pending,
       refresh: refreshCard,
+      withdraw: withdrawCard,
     });
     const newCards = new Map([...result.cards]
       .filter(([key]) => !result.records.some((entry) => entry.refreshed && entry.group === key)));
@@ -998,6 +1010,38 @@ export default function createRegionalDiff({ document }) {
     return units;
   }
 
+  function localOnlyGroups({
+    main, offered, targetHashes, upstream, hashing,
+  }) {
+    const shown = new Set(offered.flatMap(({ groups }) => groups));
+    const queues = new Map();
+    const groups = [];
+    [...main?.children || []].forEach((section) => groupBlocks([...section.children])
+      .forEach((unit) => {
+        const els = [unit].flat();
+        const id = els[0].getAttribute(GROUP_ATTR);
+        if (!id || shown.has(id) || !els[0].hasAttribute(ADDED_TAG)) return;
+        const html = els.map((el) => {
+          const clean = el.cloneNode(true);
+          dropDiffAttrs(clean);
+          return clean.outerHTML;
+        }).join('');
+        unitHashesOf(html, hashing)
+          .forEach((hash) => queues.set(hash, [...(queues.get(hash) || []), id]));
+        groups.push(id);
+      }));
+    const matches = lcsMatches(targetHashes, upstream);
+    const places = new Map();
+    let anchor = -1;
+    targetHashes.forEach((hash, idx) => {
+      if (matches.has(idx)) anchor = matches.get(idx);
+      else if (queues.get(hash)?.length) {
+        places.set(anchor, [...(places.get(anchor) || []), queues.get(hash).shift()]);
+      }
+    });
+    return { places, groups };
+  }
+
   // Local units a merge review accepted, as local-only records after the upstream unit before.
   async function acceptedRecords({
     target, blocks, accepted, after, hashing,
@@ -1019,7 +1063,8 @@ export default function createRegionalDiff({ document }) {
   /**
    * The records of a two-way merge, in upstream order: every upstream unit as inherited, except
    * decided records that still apply, and units offered in a group, which get its placeholder.
-   * Local units the legacy review accepted are recorded as local-only.
+   * A group with only a local side gets an empty placeholder where its units are. Local units
+   * the legacy review accepted are recorded as local-only.
    */
   async function reviewRecords({
     source, main = null, decided = new Map(), after: decidedAfter = new Map(), rejected = [],
@@ -1031,8 +1076,14 @@ export default function createRegionalDiff({ document }) {
     const after = await acceptedRecords({
       target, blocks, accepted, after: decidedAfter, hashing,
     });
-    const onTarget = new Set(target ? await getBlockHashes({ doc: target, ...hashing }) : []);
+    const page = target?.cloneNode(true);
+    if (page) removeLocTags(page);
+    const targetHashes = page ? await getBlockHashes({ doc: page, ...hashing }) : [];
+    const onTarget = new Set(targetHashes);
     const offered = offeredUnits(main, hashing);
+    const local = localOnlyGroups({
+      main, offered, targetHashes, upstream: blocks.map(({ hash }) => hash), hashing,
+    });
     const queues = new Map();
     offered.forEach((unit) => unit.hashes
       .forEach((hash) => queues.set(hash, [...(queues.get(hash) || []), unit])));
@@ -1045,6 +1096,7 @@ export default function createRegionalDiff({ document }) {
       pending[id] = { span: [], proposal: [], version };
     };
     records.push(...(after.get(-1) || []));
+    (local.places.get(-1) || []).forEach(open);
     blocks.forEach((entry, idx) => {
       const { hash } = entry;
       if (decided.has(idx)) {
@@ -1061,8 +1113,10 @@ export default function createRegionalDiff({ document }) {
         records.push(record(hash, hash, version));
       }
       records.push(...(after.get(idx) || []));
+      (local.places.get(idx) || []).forEach(open);
     });
     offered.flatMap(({ groups }) => groups).forEach(open);
+    local.groups.forEach(open);
     return { records, pending, matched: [...matched] };
   }
 

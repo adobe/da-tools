@@ -14,7 +14,7 @@ import { LOC_MARKERS, isSnapshotPath, removeLocTags } from './regional-diff.js';
 import { REASON } from '../utils/markup.js';
 import { ROLLOUT_BASE_KEY, ROLLOUT_ORDER_KEY, getDiffHash } from '../utils/hashes.js';
 import {
-  SYNC_STATE_KEY, baseHashes, expandRecords, readSyncState, record,
+  SYNC_STATE_KEY, baseHashes, expandRecords, proposesChange, readSyncState, record,
 } from '../utils/sync-state.js';
 import { withDecidedDeletions } from './smart-merge.js';
 
@@ -148,23 +148,23 @@ export default function createSmartOverwrite({ Node, regional }) {
   }
 
   // The sync state, or the legacy baseline read as records (see README.md, Migration). Legacy
-  // rejected units upstream has and the baseline doesn't become decided deletions. A hash that
+  // rejected units upstream has and the base doesn't become decided deletions. A hash that
   // matched exactly one of them is done; the others stay in the row.
   async function readState({
     metadataEl, path, source, site, config,
   }) {
-    const state = readSyncState(metadataEl, path);
-    if (state) return { ...state, rejected: [] };
-    const base = getRolloutBase(metadataEl, path);
-    if (!base) return null;
+    const legacy = getRolloutBase(metadataEl, path);
+    const state = readSyncState(metadataEl, path)
+      ?? (legacy && { records: legacy.map((hash) => record(hash)), pending: {} });
+    if (!state) return null;
     const rejected = getRejected(metadataEl);
-    const records = base.map((hash) => record(hash));
-    if (!rejected.length) return { records, pending: {}, rejected };
+    if (!rejected.length) return { ...state, rejected };
     const hashing = { doc: source, site, config };
     const reviewHashes = await getReviewHashes(hashing);
     const upstream = await getBlockHashes(hashing);
     const inBase = new Map();
-    base.forEach((hash) => inBase.set(hash, (inBase.get(hash) || 0) + 1));
+    baseHashes(expandRecords(state))
+      .forEach((hash) => inBase.set(hash, (inBase.get(hash) || 0) + 1));
     const deleted = reviewHashes.map((hash, idx) => idx).filter((idx) => {
       if (!rejected.includes(reviewHashes[idx])) return false;
       const left = inBase.get(upstream[idx]) || 0;
@@ -174,8 +174,8 @@ export default function createSmartOverwrite({ Node, regional }) {
     const done = rejected.filter((hash) => reviewHashes.filter((h) => h === hash).length === 1
       && deleted.some((idx) => reviewHashes[idx] === hash));
     return {
-      records: withDecidedDeletions(records, upstream, deleted),
-      pending: {},
+      ...state,
+      records: withDecidedDeletions(state.records, upstream, deleted, state.pending),
       rejected: rejected.filter((hash) => !done.includes(hash)),
     };
   }
@@ -222,7 +222,7 @@ export default function createSmartOverwrite({ Node, regional }) {
       .map((hash) => hash.trim()).filter(Boolean);
     const hashes = !state || legacy;
     const accepted = hashes ? list('acceptedhashes') : [];
-    const rejected = hashes ? list('rejectedhashes') : state.rejected ?? [];
+    const rejected = hashes ? list('rejectedhashes') : state.rejected ?? list('rejectedhashes');
     const main = await regionalDiff(decision.doc, unmarked, accepted, rejected, {
       site, config, reason, normalizeImages,
     });
@@ -307,7 +307,9 @@ export default function createSmartOverwrite({ Node, regional }) {
       const records = expandRecords(state, openGroups(dest));
       const base = baseHashes(records);
       const sourceHashes = await getBlockHashes({ doc: source, site, config });
-      if (sourceHashes.join() === base.join()) return { unchanged: true, reordered: false };
+      if (sourceHashes.join() === base.join() && !proposesChange(records, state.pending)) {
+        return { unchanged: true, reordered: false };
+      }
       const destHashes = await getBlockHashes({ doc: dest, site, config });
       if (Math.max(sourceHashes.length, destHashes.length) > maxUnits) {
         const merged = await mergeReview({

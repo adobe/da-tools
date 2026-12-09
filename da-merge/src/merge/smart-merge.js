@@ -14,7 +14,7 @@
  * See README.md for the conflict rules and docs/rollout-smart-overwrite.md for the rest.
  */
 import { REASON } from '../utils/markup.js';
-import { record } from '../utils/sync-state.js';
+import { proposesChange, record } from '../utils/sync-state.js';
 import lcsMatches from '../utils/lcs.js';
 
 const toHashes = (blocks) => blocks.map(({ hash }) => hash);
@@ -473,6 +473,23 @@ function resolveConflict({ cluster, context, emitted }) {
   };
 }
 
+function withdrawOpen({ cluster, context, destBlocks }) {
+  const [card] = destBlocks;
+  if (!context.withdraw || destBlocks.length !== 1 || !context.fixed.has(card.hash)) return null;
+  const [group, ...others] = card.groups ?? [];
+  const upstreamBlocks = destRange({
+    ...cluster, hunks: [], dest: context.upstream, toDest: context.toSource,
+  });
+  const upstream = toHashes(upstreamBlocks).join();
+  const entry = context.pending[group];
+  if (!entry || others.length || entry.proposal.join() === upstream) return null;
+  if (card.local?.join() === upstream) {
+    return { blocks: upstreamBlocks, outcome: 'cleared', groups: [group] };
+  }
+  const blocks = context.withdraw({ entry: card, group });
+  return blocks && { blocks, outcome: 'withdrawn' };
+}
+
 function resolveCluster({ cluster, context, emitted }) {
   const { sourceHunks, destHunks, type } = cluster;
   const { dest, toDest } = context;
@@ -480,7 +497,10 @@ function resolveCluster({ cluster, context, emitted }) {
     ...cluster, hunks: destHunks, dest, toDest,
   });
   const sourceBlocks = sourceHunks.flatMap((hunk) => hunk.blocks);
-  if (type === 'dest') return { blocks: keepDest(), outcome: 'keep' };
+  if (type === 'dest') {
+    const destBlocks = keepDest();
+    return withdrawOpen({ cluster, context, destBlocks }) ?? { blocks: destBlocks, outcome: 'keep' };
+  }
   if (type === 'same') return { blocks: keepDest(), outcome: 'converge' };
   if (type === 'source') return { blocks: sourceBlocks, outcome: 'apply' };
   if (type === 'inserts') {
@@ -596,7 +616,7 @@ const othersTagged = (records, groups = []) => records
 
 function mergeBlocks({
   base, records: stored, source, dest, applyMoves, fixed = new Set(), mergeList = null,
-  keptPolicy, version, pending, refresh,
+  keptPolicy, version, pending, refresh, withdraw,
 }) {
   const {
     blocks: merged, matches, applied, reverted,
@@ -636,6 +656,7 @@ function mergeBlocks({
     keptPolicy,
     pending,
     refresh,
+    withdraw,
   };
   const resolve = (cluster, group, emitted) => {
     const resolved = resolveCluster({ cluster, context, emitted });
@@ -790,7 +811,7 @@ const keepsApplied = ({ tried, plain, pageOnly }) => {
 export default function threeWayMerge({
   base: hashes = [], records = hashes.map((hash) => record(hash)), source, dest,
   fixed = new Set(), mergeList = null, keptPolicy = 'skip', version = '', pending = {},
-  refresh = null,
+  refresh = null, withdraw = null,
 }) {
   const base = records.filter((entry) => entry.base).map((entry) => entry.base);
   const baseKey = base.join();
@@ -807,11 +828,13 @@ export default function threeWayMerge({
     swaps: [],
     swapsAsBase: [],
   });
-  if (upstream.join() === baseKey) return clean(dest, records);
+  if (upstream.join() === baseKey && !(withdraw && proposesChange(records, pending))) {
+    return clean(dest, records);
+  }
   if (toHashes(dest).join() === baseKey) return clean(source);
   if (upstream.join() === toHashes(dest).join()) return clean(dest);
   const params = {
-    base, records, source, dest, fixed, mergeList, keptPolicy, version, pending, refresh,
+    base, records, source, dest, fixed, mergeList, keptPolicy, version, pending, refresh, withdraw,
   };
   const tried = mergeBlocks({ ...params, applyMoves: true });
   const plain = tried.applied.length ? mergeBlocks(params) : tried;
@@ -822,14 +845,20 @@ export default function threeWayMerge({
   return result;
 }
 
-// Legacy rejected upstream units as decided deletions, each in the gap of the records it fits.
-export function withDecidedDeletions(records, upstream, rejected) {
-  const based = records.map((entry, idx) => ({ entry, idx })).filter(({ entry }) => entry.base);
-  const matches = [...lcsMatches(based.map(({ entry }) => entry.base), upstream)];
+// Legacy rejected upstream units as decided deletions, each in the gap of the records it fits,
+// after as many of the gap's records as upstream has units before it there.
+export function withDecidedDeletions(records, upstream, rejected, pending = {}) {
+  const spanOf = (entry) => (entry.group ? pending[entry.group]?.span ?? [] : [entry]);
+  const based = records.flatMap((entry, idx) => spanOf(entry)
+    .filter(({ base }) => base).map((spanned) => ({ entry: spanned, idx })));
+  const matches = [[-1, -1], ...lcsMatches(based.map(({ entry }) => entry.base), upstream),
+    [based.length, upstream.length]];
   const gaps = new Map();
   rejected.forEach((idx) => {
-    const after = matches.filter(([, at]) => at < idx)
-      .reduce((last, [baseIdx]) => Math.max(last, based[baseIdx].idx), -1);
+    const [prevBase, prevAt] = matches[matches.findLastIndex(([, at]) => at < idx)];
+    const [nextBase] = matches.find(([, at]) => at > idx);
+    const anchor = prevBase + Math.min(idx - prevAt - 1, nextBase - prevBase - 1);
+    const after = anchor < 0 ? -1 : based[anchor].idx;
     gaps.set(after, [...(gaps.get(after) || []), record(upstream[idx], null)]);
   });
   return [

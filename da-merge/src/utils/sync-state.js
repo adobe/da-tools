@@ -129,6 +129,11 @@ export function expandRecords({ records, pending }, open = null) {
 
 export const baseHashes = (records) => records.filter(({ base }) => base).map(({ base }) => base);
 
+export const proposesChange = (records, pending) => [...new Set(records
+  .filter(({ group }) => group).map(({ group }) => group))]
+  .some((group) => pending[group]
+    && pending[group].proposal.join() !== baseHashes(pending[group].span).join());
+
 export const COMMIT_REASON = Object.freeze({
   open: 'open', openNeighbor: 'open-neighbor', neighborChanged: 'neighbor-changed',
 });

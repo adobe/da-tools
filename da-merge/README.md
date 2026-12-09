@@ -162,14 +162,14 @@ A conflict is **kept against upstream** when every record upstream changed has m
 
 A rollout never moves the record of a unit the page edited. A local edit stays undecided until an author sees an upstream change to that unit.
 
-An open card keeps its old records. A later rollout that changes upstream in its region refreshes the card's source side and proposal, and keeps the local side. A card whose source side now equals its local side is cleared, and records (u, u). A resolved card that was never committed has no markers: its old records come back, so the page converges when it equals upstream, and gets a card again otherwise.
+An open card keeps its old records. A later rollout that changes upstream in its region refreshes the card's source side and proposal, and keeps the local side. A card whose source side now equals its local side is cleared, and records (u, u). A card whose region upstream has returned to its old records' base, so that it proposes no change any more, is withdrawn, also when upstream has no other change: its markers go, the local side stays, and its old records come back in place of the placeholder. A resolved card that was never committed has no markers: its old records come back, so the page converges when it equals upstream, and gets a card again otherwise.
 
 ### Other behaviors
 
 | Behavior | Sync state |
 |---|---|
 | `smart-overwrite` | Always written, as above |
-| `merge` with `recordBaseline` | Upstream as the sync point: every upstream unit (u, u), offered units as placeholders, decided records that still match kept |
+| `merge` with `recordBaseline` | Upstream as the sync point: every upstream unit (u, u), offered units as placeholders, decided records that still match kept. A card with only a local side gets an empty placeholder where its units are, so a commit records them as (-, l), or nothing when they were removed. |
 | `overwrite`, `create-only` with `recordBaseline` | Every unit (u, u) |
 | `merge`, `overwrite`, `create-only` without `recordBaseline` | Removed. Nothing recorded. |
 | `markInSync` | Every upstream unit (u, u). Differences stay undecided. |
@@ -181,16 +181,16 @@ An open card keeps its old records. A later rollout that changes upstream in its
 
 | Page has | Read as |
 |---|---|
-| `syncstate` | The records. Legacy rows are ignored. |
+| `syncstate` | The records. `rolloutbase` and `acceptedhashes` are ignored. |
 | `rolloutbase` for this path | Records (h, h) for every unit: every difference is undecided. No version reference, so its first cards have no base content. |
-| `rolloutbase` and `rejectedhashes` | Also, each rejected upstream unit the baseline doesn't hold becomes a decided deletion (h, -) in its gap. A hash that matched exactly one unit is dropped from the row; the others stay. |
+| Either, and `rejectedhashes` | Also, each rejected upstream unit the base doesn't hold becomes a decided deletion (h, -) in its gap, after as many of the gap's records as upstream has units before it there. A hash that matched exactly one unit is dropped from the row; the others stay. |
 | Neither | A first review (`merge` with reason `no-baseline`). `acceptedhashes` and `rejectedhashes` work as before: accepted local units become (-, l), rejected upstream units (u, -). |
 
-- The first write of a `syncstate` removes `rolloutbase` and `acceptedhashes`, and prunes `rejectedhashes`. A copy that writes nothing leaves the rows alone.
-- With a `syncstate`, any write removes all three rows. A `merge` without `recordBaseline` keeps the review rows and reads them, as before.
+- Every write of a `syncstate` removes `rolloutbase` and `acceptedhashes`, and prunes `rejectedhashes` of the converted hashes. The row is removed when it is empty. A copy that writes nothing leaves the rows alone.
+- `rejectedhashes` is read on every rollout, also with a `syncstate`, so a hash that matched nothing is honored when upstream brings the unit back. A recording `merge` honors it as a merge review does. A `merge` without `recordBaseline` keeps the review rows and reads them, as before.
 - When it marks a page, `markInSync` removes all three rows. A page with `rolloutbase` is already `in-sync`.
 - Hashes recorded before canonicalizing, or before `<pre>` whitespace counted, are remapped first (`report.legacyHashes`).
-- An old editor that resolves a card on a page with a `syncstate` writes review hashes, not records. They are ignored, so the next rollout offers the card again. No content is lost.
+- An old editor that resolves a card on a page with a `syncstate` writes review hashes, not records. `acceptedhashes` is ignored, and a rejected upstream unit becomes a decided deletion, so the next rollout offers the region again with the rejection kept. No content is lost.
 
 ## Base content
 

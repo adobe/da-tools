@@ -171,7 +171,7 @@ describe('migration from legacy rows', () => {
       expect(again.report.outcome).to.equal(OUTCOME.unchanged);
     });
 
-    it('records a rejected unit in a recording merge, as a merge review did, and prunes the row', async () => {
+    it('records a rejected unit in a recording merge, as a merge review did, and prunes it from the row', async () => {
       const target = page(F, [TITLE, rolloutBase(), ['rejectedHashes', `${H.rX},aaaaaaaaaaaa`]]);
       const source = page(edit(['<p>Paragraph B</p>', `${X}<p>Paragraph B</p>`]));
       const result = await copy({
@@ -187,8 +187,7 @@ describe('migration from legacy rows', () => {
         source, target: result.html, behavior: 'merge', recordBaseline: true, sourceVersion: 'v2',
       });
       expect(next.report.counts.needsReview).to.equal(0);
-      expect(rowsOf(next.html).map(([key]) => key)).to.deep.equal(['Title', 'syncstate']);
-      expect(stateOf(next.html).records).to.deep.equal(stateOf(result.html).records);
+      expect(next.html).to.equal(null);
     });
 
     it('treats a later upstream change to a migrated rejection as kept against upstream', async () => {
@@ -206,7 +205,7 @@ describe('migration from legacy rows', () => {
         .to.deep.equal([REASON.previouslyKeptLocal]);
     });
 
-    it('keeps hashes that match no upstream unit, pruned of the converted ones', async () => {
+    it('keeps hashes that match no upstream unit on every write, pruned of the converted ones', async () => {
       const target = page(F, [TITLE, rolloutBase(), ['rejectedHashes', `aaaaaaaaaaaa,${H.rX}`]]);
       const source = edit(['<p>Paragraph B</p>', `${X}<p>Paragraph B</p>`]);
       const quiet = await smart(source, target);
@@ -221,7 +220,7 @@ describe('migration from legacy rows', () => {
         stateRow([S, HERO, PA, rec(H.X, null), PB, S2, COLS, LIST, rec(H.PC2, H.PC2, 'v2')]),
       ]);
       const next = await smart(edit(['<p>Paragraph B</p>', `${X}<p>Paragraph B</p>`], ['Closing C', 'Closing C3']), result.html);
-      expect(rowsOf(next.html).map(([key]) => key)).to.deep.equal(['Title', 'syncstate']);
+      expect(rowsOf(next.html).slice(0, 2)).to.deep.equal([TITLE, ['rejectedHashes', 'aaaaaaaaaaaa']]);
     });
 
     it('keeps out every new copy of a hash that matches several upstream units, and keeps the hash', async () => {
@@ -239,7 +238,7 @@ describe('migration from legacy rows', () => {
       expect(next.html).to.equal(null);
       const changed = await smart(edit(['<p>Paragraph B</p>', `${X}<p>Paragraph B</p>${X}`], ['Closing C', 'Closing C3']), result.html);
       expect(paragraphs(changed.html)).to.deep.equal(['Paragraph A', 'Paragraph B', 'Closing C3']);
-      expect(rowsOf(changed.html).map(([key]) => key)).to.deep.equal(['syncstate']);
+      expect(rowsOf(changed.html)[0]).to.deep.equal(['rejectedHashes', H.rX]);
     });
 
     it('never removes a copy the baseline holds', async () => {
@@ -300,6 +299,58 @@ describe('migration from legacy rows', () => {
       });
       expect(next.html).to.equal(null);
       expect(next.report.counts.needsReview).to.equal(0);
+    });
+  });
+
+  describe('rejected hashes on a page with a sync state', () => {
+    it('keeps a rejected unit out when upstream restores it after the sync state was written', async () => {
+      const target = page(F, [TITLE, rolloutBase(), ['rejectedHashes', H.rX]]);
+      const first = await smart(edit(...closingC2()), target);
+      const records = [...H.base.slice(0, 7), H.PC2].map((hash) => rec(hash, hash, 'v2'));
+      expect(rowsOf(first.html)).to.deep.equal([TITLE, ['rejectedHashes', H.rX], stateRow(records)]);
+      const restored = await smart(edit(['<p>Paragraph B</p>', `${X}<p>Paragraph B</p>`], ['Closing C', 'Closing C3']), first.html, { sourceVersion: 'v3' });
+      expect(groupsOf(restored.html)).to.deep.equal([]);
+      expect(paragraphs(restored.html)).to.deep.equal(['Paragraph A', 'Paragraph B', 'Closing C3']);
+      const [S, HERO, PA, PB, S2, COLS, LIST] = records;
+      expect(rowsOf(restored.html)).to.deep.equal([
+        TITLE, stateRow([S, HERO, PA, rec(H.X, null), PB, S2, COLS, LIST, rec(await unitOf('<p>Closing C3</p>'), undefined, 'v3')]),
+      ]);
+    });
+
+    it('keeps out a unit rejected by an old editor, and keeps hashes that convert nothing as they are', async () => {
+      const synced = await smart(F, page(F), { sourceVersion: 'v1' });
+      const target = synced.html.replace('<div class="da-metadata">', `<div class="da-metadata"><div><div>rejectedHashes</div><div>aaaaaaaaaaaa,${H.rX}</div></div>`);
+      const source = edit(['<p>Paragraph B</p>', `${X}<p>Paragraph B</p>`], ...closingC2());
+      const result = await smart(source, target);
+      expect(paragraphs(result.html)).to.deep.equal(['Paragraph A', 'Paragraph B', 'Closing C2']);
+      const [S, HERO, PA, PB, S2, COLS, LIST] = H.base.map((hash) => rec(hash, hash, 'v1'));
+      const records = [S, HERO, PA, rec(H.X, null), PB, S2, COLS, LIST, rec(H.PC2, H.PC2, 'v2')];
+      expect(rowsOf(result.html)).to.deep.equal([['rejectedHashes', 'aaaaaaaaaaaa'], stateRow(records)]);
+      const again = await smart(source, result.html);
+      expect(again.html).to.equal(null);
+      expect(again.report.outcome).to.equal(OUTCOME.unchanged);
+      const next = await smart(edit(['<p>Paragraph B</p>', `${X}<p>Paragraph B</p>`], ['Closing C', 'Closing C3']), result.html);
+      expect(rowsOf(next.html)[0]).to.deep.equal(['rejectedHashes', 'aaaaaaaaaaaa']);
+      expect(paragraphs(next.html)).to.deep.equal(['Paragraph A', 'Paragraph B', 'Closing C3']);
+    });
+
+    it('honors a rejection in a recording merge, and keeps the hashes that convert nothing', async () => {
+      const synced = await smart(F, page(F), { sourceVersion: 'v1' });
+      const target = synced.html.replace('<div class="da-metadata">', `<div class="da-metadata"><div><div>rejectedHashes</div><div>aaaaaaaaaaaa,${H.rX}</div></div>`);
+      const source = page(edit(['<p>Paragraph B</p>', `${X}<p>Paragraph B</p>`]));
+      const merged = await copy({
+        source, target, behavior: 'merge', recordBaseline: true, sourceVersion: 'v2',
+      });
+      expect(merged.report.counts.needsReview).to.equal(0);
+      expect(paragraphs(merged.html)).to.deep.equal(['Paragraph A', 'Paragraph B', 'Closing C']);
+      const [S, HERO, PA, ...rest] = H.base.map((hash) => rec(hash, hash, 'v2'));
+      expect(rowsOf(merged.html)).to.deep.equal([
+        ['rejectedHashes', 'aaaaaaaaaaaa'], stateRow([S, HERO, PA, rec(H.X, null, 'v2'), ...rest]),
+      ]);
+      const again = await copy({
+        source, target: merged.html, behavior: 'merge', recordBaseline: true, sourceVersion: 'v2',
+      });
+      expect(again.html).to.equal(null);
     });
   });
 
@@ -411,7 +462,7 @@ describe('migration from legacy rows', () => {
     });
   });
 
-  it('uses the sync state over legacy rows, and removes them on write', async () => {
+  it('uses the sync state over rolloutbase, honors rejected hashes, and removes the rows on write', async () => {
     const stale = await blocksOf(edit(['Paragraph A', 'Paragraph A old']));
     const target = page(edit(['Paragraph A', 'Paragraph A local']), [
       TITLE,
@@ -422,10 +473,10 @@ describe('migration from legacy rows', () => {
     ]);
     const result = await smart(edit(['<p>Paragraph B</p>', `<p>Paragraph B upstream</p>${X}`]), target);
     expect(groupsOf(result.html)).to.deep.equal([]);
-    expect(paragraphs(result.html)).to.deep.equal(['Paragraph A local', 'Paragraph B upstream', 'Paragraph X', 'Closing C']);
+    expect(paragraphs(result.html)).to.deep.equal(['Paragraph A local', 'Paragraph B upstream', 'Closing C']);
     const [S, HERO, PA, , ...rest] = inherited();
     expect(rowsOf(result.html)).to.deep.equal([
-      TITLE, stateRow([S, HERO, PA, rec(H.PB2, H.PB2, 'v2'), rec(H.X, H.X, 'v2'), ...rest]),
+      TITLE, stateRow([S, HERO, PA, rec(H.PB2, H.PB2, 'v2'), rec(H.X, null), ...rest]),
     ]);
   });
 
@@ -497,7 +548,7 @@ describe('migration from legacy rows', () => {
       expect(paragraphs(next.html)).to.deep.equal(['Paragraph A', 'Paragraph B', 'Local note', 'Closing C2']);
     });
 
-    it('offers a card again when an old editor resolved it on a page with a sync state', async () => {
+    it('offers a card again when an old editor resolved it on a page with a sync state, with its rejection recorded', async () => {
       const synced = await smart(F, page(F), { sourceVersion: 'v1' });
       const target = synced.html.replace('Paragraph A', 'Paragraph A local');
       const source = edit(['Paragraph A', 'Paragraph A upstream']);
@@ -508,9 +559,16 @@ describe('migration from legacy rows', () => {
       const next = await smart(source, resolved);
       expect(groupsOf(next.html).map(({ reason }) => reason)).to.deep.equal([REASON.bothChanged]);
       expect(rowsOf(next.html).map(([key]) => key)).to.deep.equal(['syncstate']);
+      expect(groupsOf(next.html).map(({ kinds }) => kinds)).to.deep.equal([['removed']]);
       expect(stateOf(next.html).pending.g1).to.deep.equal({
-        span: [rec(H.PA, H.PA, 'v1')], proposal: [H.PA2], version: 'v2',
+        span: [rec(H.PA2, null), rec(H.PA, H.PA, 'v1')], proposal: [H.PA2], version: 'v2',
       });
+      const kept = v2Merge.resolveHtml(next.html, 'g1', CHOICE.mine, hashing);
+      const committed = v2Merge.commitReviewHtml(kept, hashing);
+      expect(committed.committed).to.deep.equal(['g1']);
+      expect(stateOf(committed.html).records[2]).to.deep.equal(rec(H.PA2, H.PAL, 'v2'));
+      const again = await smart(source, committed.html);
+      expect(again.html).to.equal(null);
     });
   });
 });
