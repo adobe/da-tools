@@ -13,10 +13,11 @@ import { LOC_MARKERS, isSnapshotPath, removeLocTags } from './regional-diff.js';
 import {
   DA_METADATA_SELECTOR, REVIEW_KEYS, MAX_UNITS, readMetadata, getRolloutBase, readRolloutOrder,
   isEmptyMain, withMetadataRow, withSyncStateRow, countLocalBlocks, metadataKey, copyMetadataRow,
+  formatRolloutBase,
 } from './smart-overwrite.js';
 import { ROLLOUT_BASE_KEY, ROLLOUT_ORDER_KEY } from '../utils/hashes.js';
 import {
-  SYNC_STATE_KEY, formatSyncState, readSyncState, record,
+  SYNC_STATE_KEY, formatSyncState, readSyncState, record, hashRolloutBase,
 } from '../utils/sync-state.js';
 import getElementMetadata from '../utils/metadata.js';
 import { BASE_TAG, REASON, diffSummary } from '../utils/markup.js';
@@ -61,16 +62,26 @@ function withLabels(metadata, labels = {}) {
   return metadata;
 }
 
-const storedState = (metadataEl) => getElementMetadata(metadataEl)[SYNC_STATE_KEY]
+const storedRow = (key) => (metadataEl) => getElementMetadata(metadataEl)[key]
   ?.content.textContent.trim() ?? null;
+const storedState = storedRow(SYNC_STATE_KEY);
+const storedRolloutBase = storedRow(ROLLOUT_BASE_KEY);
+
+const withRolloutBase = (state, rolloutBase) => (rolloutBase
+  ? { ...state, rolloutBaseHash: hashRolloutBase(rolloutBase) } : state);
 
 const hashList = (value) => (value || '').split(',').map((hash) => hash.trim()).filter(Boolean);
 
-// Writing the sync state drops the legacy baseline and review rows it replaces.
-function setSyncState(metadata, value, rejectedLeft) {
+// Writing the sync state drops the legacy baseline and review rows it replaces, unless it
+// writes the legacy baseline too.
+function setSyncState(metadata, value, rejectedLeft, rolloutBase = null) {
   metadata[SYNC_STATE_KEY] = escapeHtml(value);
-  delete metadata[ROLLOUT_BASE_KEY];
-  delete metadata.acceptedhashes;
+  if (rolloutBase) {
+    metadata[ROLLOUT_BASE_KEY] = escapeHtml(rolloutBase);
+  } else {
+    delete metadata[ROLLOUT_BASE_KEY];
+    delete metadata.acceptedhashes;
+  }
   if (!rejectedLeft) return;
   if (!rejectedLeft.length) delete metadata.rejectedhashes;
   else if (rejectedLeft.join() !== hashList(metadata.rejectedhashes).join()) {
@@ -271,7 +282,8 @@ export default function createApplyCopy({
   }
 
   async function overwrite({
-    source, path, recordBaseline, snapshot, labels, hashing, version, reason = null,
+    source, path, recordBaseline, snapshot, labels, hashing, version, legacyMetadata,
+    reason = null,
   }) {
     const copy = source.cloneNode(true);
     removeLocTags(copy);
@@ -282,8 +294,10 @@ export default function createApplyCopy({
     if (recordBaseline && !snapshot) {
       const hashes = await getBlockHashes({ doc: copy, ...hashing });
       const records = hashes.map((hash) => record(hash, hash, version));
-      baseline = formatSyncState({ path, records });
+      const rolloutBase = legacyMetadata ? formatRolloutBase(path, hashes) : null;
+      baseline = formatSyncState(withRolloutBase({ path, records }, rolloutBase));
       metadata[SYNC_STATE_KEY] = escapeHtml(baseline);
+      if (rolloutBase) metadata[ROLLOUT_BASE_KEY] = escapeHtml(rolloutBase);
     }
     const html = toPageHtml(mainHtml(copy), withLabels(metadata, labels));
     const applied = (await getContentHashes({ doc: copy, ...hashing })).length;
@@ -294,7 +308,7 @@ export default function createApplyCopy({
 
   async function merge({
     source, target, path, recordBaseline, snapshot, labels, hashing, normalizeImages, version,
-    reason, extra,
+    legacyMetadata, reason, extra,
   }) {
     const hadMarkup = !!target.querySelector(LOC_MARKERS);
     const unmarked = target.cloneNode(true);
@@ -304,6 +318,8 @@ export default function createApplyCopy({
     const metadataEl = target.querySelector(DA_METADATA_SELECTOR);
     const state = readSyncState(metadataEl, path);
     const recording = recordBaseline && !snapshot;
+    const rolloutBase = recording && legacyMetadata
+      ? formatRolloutBase(path, await getBlockHashes({ doc: cleanSource, ...hashing })) : null;
     const decision = await decide({
       source: cleanSource, unmarked, state, ...hashing,
     });
@@ -324,14 +340,17 @@ export default function createApplyCopy({
           version,
           ...hashing,
         });
-        baseline = formatSyncState({ path, ...next });
-        const dropKeys = ['acceptedhashes'];
+        const nextState = withRolloutBase({ path, ...next }, rolloutBase);
+        baseline = formatSyncState(nextState);
+        const dropKeys = rolloutBase ? [] : ['acceptedhashes'];
+        const legacyKeys = [...(rolloutBase ? [] : [ROLLOUT_BASE_KEY]), ROLLOUT_ORDER_KEY];
         const stale = baseline !== storedState(metadataEl)
-          || [ROLLOUT_BASE_KEY, ROLLOUT_ORDER_KEY, ...dropKeys].some((key) => key in stored);
+          || [...legacyKeys, ...dropKeys].some((key) => key in stored)
+          || (!!rolloutBase && rolloutBase !== storedRolloutBase(metadataEl));
         if (stale) {
           const upstream = await current(cleanSource, version, hashing);
-          baseline = formatSyncState({ path, ...next }, upstream);
-          html = withSyncStateRow(target, baseline, { dropKeys });
+          baseline = formatSyncState(nextState, upstream);
+          html = withSyncStateRow(target, baseline, { dropKeys, rolloutBase });
         }
       } else if (!snapshot && SYNC_ROWS.some((key) => key in stored)) {
         html = withSyncStateRow(target, null);
@@ -358,10 +377,10 @@ export default function createApplyCopy({
       SYNC_ROWS.forEach((key) => delete metadata[key]);
       if (recording) {
         baseline = formatSyncState(
-          { path, ...result.state },
+          withRolloutBase({ path, ...result.state }, rolloutBase),
           await current(cleanSource, version, hashing),
         );
-        setSyncState(metadata, baseline, result.rejectedLeft);
+        setSyncState(metadata, baseline, result.rejectedLeft, rolloutBase);
       }
     }
     const html = toPageHtml(result.main.innerHTML, withLabels(metadata, labels));
@@ -401,7 +420,7 @@ export default function createApplyCopy({
 
   async function smartOverwrite({
     source, target, path, snapshot, labels, hashing, version, loadVersionHtml, keptPolicy,
-    conflictPolicy, maxUnits, extra,
+    conflictPolicy, maxUnits, legacyMetadata, extra,
   }) {
     const cleanSource = source.cloneNode(true);
     removeLocTags(cleanSource);
@@ -440,15 +459,15 @@ export default function createApplyCopy({
       });
     }
     const metadata = result.daMetadata;
+    const rolloutBase = legacyMetadata && !snapshot
+      ? formatRolloutBase(path, result.legacyBase ?? result.sourceHashes) : null;
     let baseline = keptState;
     let unmoved = keptState;
     if (!snapshot) {
-      unmoved = formatSyncState({ path, ...result.state });
-      baseline = formatSyncState(
-        { path, ...result.state },
-        await current(cleanSource, version, hashing),
-      );
-      setSyncState(metadata, baseline, result.rejectedLeft);
+      const state = withRolloutBase({ path, ...result.state }, rolloutBase);
+      unmoved = formatSyncState(state);
+      baseline = formatSyncState(state, await current(cleanSource, version, hashing));
+      setSyncState(metadata, baseline, result.rejectedLeft, rolloutBase);
       if (order) metadata[ROLLOUT_ORDER_KEY] = order;
       else delete metadata[ROLLOUT_ORDER_KEY];
     } else if (target) {
@@ -457,7 +476,9 @@ export default function createApplyCopy({
         else delete metadata[key];
       });
     }
-    const legacyRows = [ROLLOUT_BASE_KEY, 'acceptedhashes'].some((key) => key in destMetadata)
+    const legacyRows = (rolloutBase
+      ? rolloutBase !== storedRolloutBase(metadataEl)
+      : [ROLLOUT_BASE_KEY, 'acceptedhashes'].some((key) => key in destMetadata))
       || hashList(destMetadata.rejectedhashes).join() !== hashList(metadata.rejectedhashes).join();
     if (target && !snapshot && result.pageChanged === false && unmoved === keptState
       && keepOrder && !legacyRows) {
@@ -490,7 +511,7 @@ export default function createApplyCopy({
     source, target = null, behavior = 'smart-overwrite', path, sourcePath, site, config,
     equivalentSites = [], recordBaseline = false, labels = {}, sourceVersion = '',
     loadVersionHtml = null, keptPolicy = 'skip', conflictPolicy = CONFLICT_POLICY.keepLocal,
-    normalizeImages, maxUnits = MAX_UNITS,
+    normalizeImages, maxUnits = MAX_UNITS, legacyMetadata = false,
   }) {
     if (!BEHAVIORS.includes(behavior)) throw new TypeError(`Unknown behavior: ${behavior}`);
     if (!Object.values(CONFLICT_POLICY).includes(conflictPolicy)) {
@@ -530,6 +551,7 @@ export default function createApplyCopy({
       hashing,
       normalizeImages,
       version: typeof sourceVersion === 'string' ? sourceVersion.trim() : '',
+      legacyMetadata: !!legacyMetadata,
     };
     let result;
     if (behavior === 'smart-overwrite') {
@@ -549,6 +571,7 @@ export default function createApplyCopy({
 
   async function markInSync({
     source, target, path, site, config, equivalentSites = [], dryRun = false, sourceVersion = '',
+    legacyMetadata = false,
   }) {
     if (!path.toLowerCase().endsWith('.html')) return { sync: 'sheet' };
     if (isSnapshotPath(path)) return { sync: 'snapshot' };
@@ -575,8 +598,9 @@ export default function createApplyCopy({
     const version = typeof sourceVersion === 'string' ? sourceVersion.trim() : '';
     const hashes = await getBlockHashes({ doc: sourceDoc, ...hashing });
     const records = hashes.map((hash) => record(hash, hash, version));
-    const baseline = formatSyncState({ path, records });
-    const html = withSyncStateRow(targetDoc, baseline, { dropKeys: REVIEW_KEYS });
+    const rolloutBase = legacyMetadata ? formatRolloutBase(path, hashes) : null;
+    const baseline = formatSyncState(withRolloutBase({ path, records }, rolloutBase));
+    const html = withSyncStateRow(targetDoc, baseline, { dropKeys: REVIEW_KEYS, rolloutBase });
     return { sync: 'marked', baseline, html };
   }
 

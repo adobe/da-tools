@@ -112,10 +112,13 @@ export function withMetadataRow(doc, {
 }
 
 // A new sync point also drops the legacy baseline and the recorded upstream order.
-export const withSyncStateRow = (doc, value, { dropKeys = [] } = {}) => withMetadataRow(doc, {
+export const withSyncStateRow = (doc, value, {
+  dropKeys = [], rolloutBase = null,
+} = {}) => withMetadataRow(doc, {
   key: SYNC_STATE_KEY,
   value,
   dropKeys: [ROLLOUT_BASE_KEY, ROLLOUT_ORDER_KEY, ...dropKeys],
+  extra: rolloutBase ? [{ key: ROLLOUT_BASE_KEY, value: rolloutBase }] : [],
 });
 
 const openGroups = (doc) => new Set([...doc.querySelectorAll('main [data-diff-group]')]
@@ -340,6 +343,7 @@ export default function createSmartOverwrite({ Node, regional }) {
         seenOrder: formatRolloutOrder(path, merged.swapsAsBase),
         daMetadata,
         base,
+        legacyBase: merged.baseline,
         rejectedLeft: state.rejected,
       };
     }

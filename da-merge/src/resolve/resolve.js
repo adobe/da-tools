@@ -9,14 +9,14 @@
  * OF ANY KIND, either express or implied. See the License for the specific language
  * governing permissions and limitations under the License.
  */
-import { ACCEPTED_KEY, REJECTED_KEY } from '../utils/hashes.js';
+import { ACCEPTED_KEY, REJECTED_KEY, ROLLOUT_BASE_KEY } from '../utils/hashes.js';
 import { BASE_TAG, SIDE, diffSummary } from '../utils/markup.js';
 import {
   getEquivalentSites, groupBlocks, hashBlock, isNotEmptyParagraphEl, normalizeLinks, reviewHash,
   sectionBlock, shortHash,
 } from '../utils/block-hash.js';
 import {
-  SYNC_STATE_KEY, commitRecords, formatSyncState, parseSyncState,
+  SYNC_STATE_KEY, commitRecords, currentSyncState, formatSyncState, parseSyncState,
 } from '../utils/sync-state.js';
 
 export const CHOICE = Object.freeze({
@@ -104,19 +104,27 @@ export function recordHashes(metadata, { accepted = [], rejected = [] } = {}, { 
   else write();
 }
 
-const syncStateKey = (metadata) => keysOf(metadata)
-  .find((key) => key.toLowerCase() === SYNC_STATE_KEY);
+const keyOf = (metadata, name) => keysOf(metadata).find((key) => key.toLowerCase() === name);
+const syncStateKey = (metadata) => keyOf(metadata, SYNC_STATE_KEY);
+
+function storedSyncState(metadata) {
+  const name = syncStateKey(metadata);
+  const base = keyOf(metadata, ROLLOUT_BASE_KEY);
+  const state = name ? parseSyncState(metadata.get(name)) : null;
+  return { name, base, state: currentSyncState(state, base ? metadata.get(base) : null) };
+}
 
 /**
- * Records review hashes for a page without a sync state. A page with one records nothing when a
- * card is resolved: `commitReview` records the final content.
+ * Records review hashes for a page without a sync state, and for a page that also has
+ * `rolloutbase`. A page with only a sync state records nothing when a card is resolved:
+ * `commitReview` records the final content.
  * @param {Map|Object} metadata Map-like (get, set, and keys or forEach): a Y.Map or a Map
  * @param {{ accepted?: String[], rejected?: String[] }} hashes the transaction's HASHES_META
  * @param {{ transact?: Function }} [options]
  */
 export function recordDecision(metadata, hashes = {}, { transact } = {}) {
-  const name = syncStateKey(metadata);
-  if (name && parseSyncState(metadata.get(name))) return;
+  const { base, state } = storedSyncState(metadata);
+  if (state && !base) return;
   recordHashes(metadata, hashes, { transact });
 }
 
@@ -319,8 +327,7 @@ export default function createResolve({ DOMParser, aem2doc, doc2aem }) {
   function commitReview({
     state, doc = state?.doc, metadata, transact, site, config,
   }) {
-    const name = metadata && syncStateKey(metadata);
-    const stored = name ? parseSyncState(metadata.get(name)) : null;
+    const { name, state: stored } = metadata ? storedSyncState(metadata) : {};
     if (!stored || !doc) return { committed: [], pending: [] };
     const { units, ...page } = pageUnits(doc, { site, config });
     const result = commitRecords(stored, units, page);

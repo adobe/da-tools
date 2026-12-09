@@ -956,6 +956,7 @@ export default function createRegionalDiff({ document }) {
       swaps: result.swaps,
       swapsAsBase: result.swapsAsBase,
       sourceHashes: sourceBlocks.map(({ hash }) => hash),
+      baseline: result.baseline,
       newCards: newCards.size,
       embedded: bases.size,
       pageChanged,

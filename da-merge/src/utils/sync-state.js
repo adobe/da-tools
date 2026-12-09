@@ -11,6 +11,7 @@
  */
 import getElementMetadata from './metadata.js';
 import lcsMatches from './lcs.js';
+import { ROLLOUT_BASE_KEY, getDiffHash } from './hashes.js';
 
 export const SYNC_STATE_KEY = 'syncstate';
 
@@ -64,15 +65,16 @@ function parsePending(text, versions) {
 }
 
 /**
- * Reads a `syncstate` value: `1|<path>|<version ids>|<records>|<pending>`.
+ * Reads a `syncstate` value: `1|<path>|<version ids>|<records>|<pending>[|<rolloutbase hash>]`.
  * @param {String} value
  * @param {String} [path] the page path; a state stored for another path is ignored
- * @returns {{ path: String, records: Object[], pending: Object }|null}
+ * @returns {{ path: String, records: Object[], pending: Object, rolloutBaseHash?: String }|null}
  */
 export function parseSyncState(value, path) {
   const parts = typeof value === 'string' ? value.trim().split('|') : [];
-  if (parts.length !== 5 || parts[0] !== FORMAT) return null;
-  const [, statePath, versionText, recordText, pendingText] = parts;
+  if (![5, 6].includes(parts.length) || parts[0] !== FORMAT) return null;
+  const [, statePath, versionText, recordText, pendingText, rolloutBaseHash] = parts;
+  if (rolloutBaseHash !== undefined && !HASH.test(rolloutBaseHash)) return null;
   if (path && toPath(statePath) !== toPath(path)) return null;
   const versions = versionText.split(',').map(decode);
   if (versions.some((version) => version === null)) return null;
@@ -82,8 +84,14 @@ export function parseSyncState(value, path) {
   }) : [];
   const entries = pendingText ? pendingText.split(';').map((text) => parsePending(text, versions)) : [];
   if (records.some((rec) => !rec) || entries.some((entry) => !entry)) return null;
-  return { path: statePath, records, pending: Object.fromEntries(entries) };
+  const state = { path: statePath, records, pending: Object.fromEntries(entries) };
+  return rolloutBaseHash ? { ...state, rolloutBaseHash } : state;
 }
+
+export const hashRolloutBase = (value) => getDiffHash(String(value ?? '').trim());
+
+export const currentSyncState = (state, rolloutBase) => (
+  state?.rolloutBaseHash && hashRolloutBase(rolloutBase) !== state.rolloutBaseHash ? null : state);
 
 function versionTable(records, pending) {
   const counts = new Map();
@@ -108,7 +116,7 @@ function repoint({ records, pending = {} }, upstream, id) {
 }
 
 export function formatSyncState(state, { upstream = [], version: id = '' } = {}) {
-  const { path } = state;
+  const { path, rolloutBaseHash: legacyHash } = state;
   const { records, pending = {} } = id ? repoint(state, upstream, id) : state;
   const groups = records.filter((rec) => rec.group).map(({ group }) => group);
   const entries = [...new Set(groups)].filter((group) => pending[group])
@@ -127,13 +135,18 @@ export function formatSyncState(state, { upstream = [], version: id = '' } = {})
     group, span, proposal, context, version,
   }) => `${group}=${span.map(format).join(',')}>${proposal.join(',')}${contextText(context)}${
     at(version)}`).join(';');
-  return [FORMAT, toPath(path), versions.map(encodeURIComponent).join(','), recordText, pendingText].join('|');
+  return [FORMAT, toPath(path), versions.map(encodeURIComponent).join(','), recordText, pendingText,
+    ...(legacyHash ? [legacyHash] : [])].join('|');
 }
 
 export function readSyncState(metadataEl, path) {
   if (!metadataEl) return null;
-  const value = getElementMetadata(metadataEl)[SYNC_STATE_KEY]?.content.textContent;
-  return parseSyncState(value, path);
+  const metadata = getElementMetadata(metadataEl);
+  const value = metadata[SYNC_STATE_KEY]?.content.textContent;
+  return currentSyncState(
+    parseSyncState(value, path),
+    metadata[ROLLOUT_BASE_KEY]?.content.textContent,
+  );
 }
 
 /**

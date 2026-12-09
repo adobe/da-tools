@@ -80,6 +80,7 @@ if (html) await save(path, html);
 | `loadVersionHtml` | `null` | `async (id) => string \| null`: loads a saved source version, for the base content of new cards. See [Base content](#base-content). |
 | `conflictPolicy` | `'keep-local'` | `smart-overwrite`: what to do when the source and the page changed the same unit. `'keep-local'` keeps the page without markers where it can (see [Conflict policy](#conflict-policy)). `'review'` marks a card for every conflict. |
 | `keptPolicy` | `'skip'` | `smart-overwrite` with `conflictPolicy: 'review'`: what to do when upstream changes a unit kept against upstream. `'skip'` keeps the page and reports it. `'mark'` marks a card. Ignored with `'keep-local'`. |
+| `legacyMetadata` | `false` | Also write the legacy `rolloutbase` row wherever the sync state is written, so apps that only know it can still use the page. See [Dual mode](#dual-mode). |
 | `maxUnits` | `MAX_UNITS` (2000) | `smart-overwrite`: above this many units on one side, it falls back to `merge` |
 | `labels` | `{}` | `{ local, upstream }`: review tab labels |
 | `normalizeImages` | none | Connector hook `(sourceDoc, targetDoc)` |
@@ -130,7 +131,7 @@ Metadata keys are read without regard to case. When the engine rewrites the `da-
 The target's `da-metadata` row `syncstate` records, for each unit, what upstream had and what the page had when they last agreed or an author decided. A unit is a top-level child of a `main > div` section, a section break, or a `block-group-start` … `block-group-end` run. A whole list is one unit.
 
 ```
-syncstate = 1|<path>|<version ids>|<records>|<pending>
+syncstate = 1|<path>|<version ids>|<records>|<pending>[|<rolloutbase hash>]
 version ids = id0,id1,…                     index 0 is the default; '' is unknown
 records     = rec;rec;…                     in page order
 rec         = <base>[:<memo>][@<n>] | #<group id>
@@ -143,11 +144,23 @@ pending     = <group id>=<span>><proposal hashes>[><before>/<after>][@<n>];…
 | `memo` | The page's unit hash, or `-` for a decided deletion. Left out when it equals `base`. |
 | `@<n>` | The upstream version the record came from, an index into the version table. Left out for index 0. |
 | `#<group id>` | An open card's placeholder. Its old records (`span`) and the upstream proposal live in `pending` under the same id. |
+| `rolloutbase hash` | Written in [dual mode](#dual-mode) only: the hash of the `rolloutbase` value written with the state. |
 | `<before>/<after>` | The context of a pending entry: the hashes of the page's units between its cards and the nearest anchor on each side, as the last rollout that wrote the entry saw them. A rollout keeps the previous context when the units on a side don't match the unmatched records there one to one. Left out when both lists are empty. |
 
 Hashes are 12 hex characters, from canonical units with links normalized for `site` and `config`. A state stored for another path is ignored, as for a copied page. A value the engine can't read counts as no state.
 
 A copy that writes the state with a `sourceVersion` points every record whose base the current upstream still has, in the records and in pending spans, at that version: the current version holds the same unit. A pending entry's proposal moves too when the current upstream has all of it. Records whose base upstream no longer has (a unit kept against upstream that upstream changed again, a decided deletion of a changed unit, a unit an open card changes) keep their version. Only version references move; hashes stay. So the version table usually holds one id. A copy that writes nothing doesn't rewrite the state just to move them, and without a `sourceVersion` the references stay as they are.
+
+### Dual mode
+
+With `legacyMetadata: true`, every write of a `syncstate` (`applyCopy`, `markInSync`) also writes `rolloutbase` as da-nx's smart overwrite before the sync state did, so its smart overwrite and the editors that predate the sync state can keep using the page:
+
+- `rolloutbase` is `<path>|<upstream unit hashes>`: the source's units, in the order da-nx kept as its base (an upstream reorder the page keeps stays in the old order). `rolloutorder` is written and removed as before. `acceptedhashes` is kept. `rejectedhashes` is pruned as usual: a converted hash is a decided deletion whose unit `rolloutbase` holds, so da-nx keeps it deleted.
+- The sync state stores the hash of that `rolloutbase` value.
+
+On every read, with or without the option, a sync state that stores a hash counts only while the page's `rolloutbase` has the same value. When an app that knows only `rolloutbase` wrote the page since, the value differs (or the row is gone), and the sync state counts as absent: the page migrates from `rolloutbase` and the review hashes as a page without a sync state (see [Migration](#migration)), and its next write replaces the sync state. A sync state without a hash is read as before. Without the option, a write removes `rolloutbase` as before.
+
+da-nx's smart overwrite and merge keep rows they don't know, so a `syncstate` stays on a page they write next to the new `rolloutbase`. Its overwrite, and its smart overwrite into a missing or emptied page, write the source's rows, so the `syncstate` goes. Its markInSync counts a page with `rolloutbase` as in sync and writes nothing. Either way the hash check covers it.
 
 ### Merge model
 
@@ -188,12 +201,12 @@ An open card keeps its old records. A later rollout that changes upstream in its
 
 | Page has | Read as |
 |---|---|
-| `syncstate` | The records. `rolloutbase` and `acceptedhashes` are ignored. |
+| `syncstate` | The records. `rolloutbase` and `acceptedhashes` are ignored, unless the state stores a `rolloutbase` hash that no longer matches (see [Dual mode](#dual-mode)). |
 | `rolloutbase` for this path | Records (h, h) for every unit: every difference is undecided. No version reference, so its first cards have no base content. |
 | Either, and `rejectedhashes` | Also, each rejected upstream unit the base doesn't hold becomes a decided deletion (h, -) in its gap, after as many of the gap's records as upstream has units before it there. A hash that matched exactly one unit is dropped from the row; the others stay. |
 | Neither | A first review (`merge` with reason `no-baseline`). `acceptedhashes` and `rejectedhashes` work as before: accepted local units become (-, l), rejected upstream units (u, -). |
 
-- Every write of a `syncstate` removes `rolloutbase` and `acceptedhashes`, and prunes `rejectedhashes` of the converted hashes. The row is removed when it is empty. A copy that writes nothing leaves the rows alone.
+- Every write of a `syncstate` removes `rolloutbase` and `acceptedhashes` (in dual mode it rewrites `rolloutbase` and keeps `acceptedhashes`), and prunes `rejectedhashes` of the converted hashes. The row is removed when it is empty. A copy that writes nothing leaves the rows alone.
 - `rejectedhashes` is read on every rollout, also with a `syncstate`, so a hash that matched nothing is honored when upstream brings the unit back. A recording `merge` honors it as a merge review does. A `merge` without `recordBaseline` keeps the review rows and reads them, as before.
 - When it marks a page, `markInSync` removes all three rows. A page with `rolloutbase` is already `in-sync`.
 - Hashes recorded before canonicalizing, or before `<pre>` whitespace counted, are remapped first (`report.legacyHashes`).
@@ -231,7 +244,7 @@ Each conflict group has an id. Every marked unit says which side it is from.
 
 ## Resolve a review
 
-Resolving turns a choice into a ProseMirror transaction. It changes content only. On a page with a `syncstate`, it records nothing: once every card is resolved, **commit** records the final content. On a page without one, it records review hashes, as before. It needs a da-parser schema with diff markup v2 (`diff_added`, `diff_deleted`, `diff_base` with `diffGroup` attributes). It throws a `TypeError` on a schema without them.
+Resolving turns a choice into a ProseMirror transaction. It changes content only. On a page with a `syncstate`, it records nothing: once every card is resolved, **commit** records the final content. On a page without one, it records review hashes, as before. A page with both a `syncstate` and a `rolloutbase` ([dual mode](#dual-mode)) gets both. It needs a da-parser schema with diff markup v2 (`diff_added`, `diff_deleted`, `diff_base` with `diffGroup` attributes). It throws a `TypeError` on a schema without them.
 
 In a live editor, pass the editor's own `state` and dispatch the returned transaction. The adapter is not part of that path. The engine uses it only to hash and serialize units, and for the page-level `resolveHtml` and `resolveAllHtml`.
 
@@ -270,7 +283,7 @@ const { committed, pending } = engine.commitReview({
 | `groups(doc)`, `findGroup(doc, id)` | `{ id, markers: [{ node, pos, side }], bases: [{ node, pos }] }` |
 | `commitReview({ state \| doc, metadata, transact, site, config })` | Records the final content of every resolved group in the sync state, in one `transact` call. Returns `{ committed, pending }`. |
 | `commitReviewHtml(html, { site, config })` | `commitReview` on a page: returns `{ html, committed, pending }`, `html` `null` when nothing was committed. |
-| `recordDecision(metadata, { accepted, rejected }, { transact })` | Adds review hashes, unless the page has a `syncstate`. `resolve` calls it when given `metadata`. |
+| `recordDecision(metadata, { accepted, rejected }, { transact })` | Adds review hashes, unless the page has a `syncstate` and no `rolloutbase`. `resolve` calls it when given `metadata`. |
 | `recordHashes(metadata, { accepted, rejected }, { transact })` | Adds hashes to the review keys. |
 
 | `choice` | Source side | Local side |
@@ -316,7 +329,7 @@ All writes run in one `transact(fn)`, so a Yjs undo manager makes the commit one
 
 ### Review hashes
 
-On a page without a `syncstate`, each kept unit is added to `acceptedHashes`, and each dropped unit to `rejectedHashes`. A unit is a block, a list item (for a marker in a list), or a whole block group. The hash is what the next copy reads: the unit as `doc2aem` saves it, with links normalized for `site` and `config` and diff attributes removed (`reviewHash`).
+On a page without a `syncstate`, or with both a `syncstate` and a `rolloutbase` ([dual mode](#dual-mode)), each kept unit is added to `acceptedHashes`, and each dropped unit to `rejectedHashes`. On a dual page, commit records the final content too. A unit is a block, a list item (for a marker in a list), or a whole block group. The hash is what the next copy reads: the unit as `doc2aem` saves it, with links normalized for `site` and `config` and diff attributes removed (`reviewHash`).
 
 `metadata` is Map-like: `get`, `set`, and `keys` or `forEach`, for example a `Y.Map`. Keys are matched without regard to case, and hashes are added to the existing key without duplicates. `transact(fn)` runs the writes, so a Yjs undo manager can fold them into the same undo step as the transaction. Without `metadata`, the hashes are only on the transaction: `tr.getMeta(HASHES_META)` is `{ accepted, rejected }`, ready for `recordDecision` after the dispatch.
 
@@ -326,7 +339,7 @@ The next `merge`, or first rollout, honors them: a rejected source unit is left 
 
 | Method | Does |
 |---|---|
-| `markInSync({ source, target, path, site, config, equivalentSites, dryRun, sourceVersion })` | Records the current source as the sync point of a target. Returns `sync` (`marked`, `in-sync`, `to-mark`, `unresolved`, `missing`, `snapshot`, `sheet`), and `baseline` and `html` when marked. |
+| `markInSync({ source, target, path, site, config, equivalentSites, dryRun, sourceVersion, legacyMetadata })` | Records the current source as the sync point of a target. Returns `sync` (`marked`, `in-sync`, `to-mark`, `unresolved`, `missing`, `snapshot`, `sheet`), and `baseline` and `html` when marked. |
 | `readSyncState(html, path)` | The page's sync state `{ path, records, pending }`, or `null` |
 | `diffSummary(html)` | Groups and counts from a page's markup, without the editor |
 | `parse(html)` | Parses a full HTML document or a body-only DA page |

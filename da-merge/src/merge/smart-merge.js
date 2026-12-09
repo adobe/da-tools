@@ -954,6 +954,7 @@ function mergeBlocks({
     reordered: swapsAsBase.length > 0,
     swaps,
     swapsAsBase,
+    baseline: toHashes(merged),
     applied,
   };
 }
@@ -991,7 +992,7 @@ const keepsApplied = ({ tried, plain, pageOnly }) => {
  * @param {String} [params.conflictPolicy] `keep-local` (default) or `review`, see README.md
  * @returns {{ blocks: Object[], records: Object[], cards: Map, keptLocal: Object[],
  *   unmarkable: Object[], skipped: Number, review: Number, removedUpstream: Number,
- *   reordered: Boolean,
+ *   reordered: Boolean, baseline: String[],
  *   swaps: String[], swapsAsBase: String[] }} `records` in page order: plain records, `{ card }`
  *   for new groups, `{ group, refreshed }` for refreshed ones, and records tagged with open groups.
  *   Fields and conflict rows: docs/rollout-smart-overwrite.md
@@ -1017,6 +1018,7 @@ export default function threeWayMerge({
     reordered: false,
     swaps: [],
     swapsAsBase: [],
+    baseline: upstream,
   });
   if (upstream.join() === baseKey && !(withdraw && proposesChange(records, pending))) {
     return clean(dest, records);
