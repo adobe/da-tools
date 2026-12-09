@@ -12,7 +12,7 @@
 import { hashContent } from '../utils/hashes.js';
 import lcsMatches from '../utils/lcs.js';
 import { baseHashes, record, recordContext } from '../utils/sync-state.js';
-import threeWayMerge from './smart-merge.js';
+import threeWayMerge, { CONFLICT_POLICY } from './smart-merge.js';
 import {
   ADDED_TAG, BASE_TAG, DELETED_TAG, KIND, LOC_MARKERS, REASON, SIDE, attrString, createGroupIds,
   groupAttrs, markGroups, setGroupAttrs,
@@ -564,6 +564,7 @@ export default function createRegionalDiff({ document }) {
         .filter((item) => !isRejectedBlock(rejected)(item) || inBase.has(item.hash)),
       dest: dest.list.items,
       fixed: new Set(dest.list.items.filter(({ open }) => open).map(({ hash }) => hash)),
+      conflictPolicy: CONFLICT_POLICY.review,
     });
     if (result.review || result.blocks.some(({ mark }) => mark)) return null;
     const list = dest.block[0].cloneNode(false);
@@ -907,13 +908,14 @@ export default function createRegionalDiff({ document }) {
    * @param {String} params.site the DA site, used for link normalization
    * @param {Object} params.config the translation config (equivalent fragment hostnames)
    * @param {Function} [params.loadVersionDoc] `async (id) => Document|null`, an upstream version
+   * @param {String} [params.conflictPolicy] `keep-local` (default) or `review`
    * @returns {Promise<Object>} `html`, the next `records` and `pending`, `keptLocal`,
-   *   `unmarkable`, and the fields of threeWayMerge
+   *   `unmarkable`, `skipped`, and the fields of threeWayMerge
    */
   async function smartMerge({
     base = [], records = base.map((hash) => record(hash)), source, dest, rejected = [], site,
     config, loadVersionDoc = null, reason = REASON.bothChanged, nextId = createGroupIds(dest),
-    version = '', keptPolicy = 'skip', pending = {},
+    version = '', keptPolicy = 'skip', conflictPolicy = CONFLICT_POLICY.keepLocal, pending = {},
   }) {
     const withReviewHash = rejected.length > 0;
     const kept = await withoutRejectedItems({
@@ -928,6 +930,7 @@ export default function createRegionalDiff({ document }) {
       fixed: new Set(destBlocks.filter(({ block }) => block.fixed).map(({ hash }) => hash)),
       mergeList: (lists) => mergeList({ ...lists, rejected }),
       keptPolicy,
+      conflictPolicy,
       version,
       pending,
       refresh: refreshCard,
@@ -946,6 +949,7 @@ export default function createRegionalDiff({ document }) {
       ...(await withPageContext(state, html, { site, config })),
       keptLocal: result.keptLocal,
       unmarkable: result.unmarkable,
+      skipped: result.skipped,
       review: result.review > 0,
       removedUpstream: result.removedUpstream,
       reordered: result.reordered,

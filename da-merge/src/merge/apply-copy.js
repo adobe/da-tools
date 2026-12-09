@@ -20,6 +20,7 @@ import {
 } from '../utils/sync-state.js';
 import getElementMetadata from '../utils/metadata.js';
 import { BASE_TAG, REASON, diffSummary } from '../utils/markup.js';
+import { CONFLICT_POLICY } from './smart-merge.js';
 
 export const BEHAVIORS = ['overwrite', 'merge', 'smart-overwrite', 'create-only'];
 
@@ -221,7 +222,9 @@ export default function createApplyCopy({
       report: {
         outcome,
         reason,
-        counts: { applied: 0, localUnits: 0, ...counts },
+        counts: {
+          applied: 0, localUnits: 0, skipped: 0, ...counts,
+        },
         keptLocal: [],
         unmarkable: [],
         removedUpstream: 0,
@@ -233,14 +236,15 @@ export default function createApplyCopy({
     };
   }
 
-  function settle({ html, baseline, report }, target) {
+  function settle({ html, baseline, report }, target, conflictPolicy) {
     const final = html ? parse(html) : target;
     const summary = final ? diffSummary(final) : { groups: [] };
     const open = !!final?.querySelector(LOC_MARKERS);
     const counted = report.outcome !== OUTCOME.skipped;
+    const flagged = conflictPolicy === CONFLICT_POLICY.keepLocal && report.unmarkable.length > 0;
     const incomplete = report.keptLocal.length > 0 || report.unmarkable.length > 0;
     let { outcome } = report;
-    if (counted && open) outcome = OUTCOME.needsReview;
+    if (counted && (open || flagged)) outcome = OUTCOME.needsReview;
     else if (counted && incomplete) outcome = OUTCOME.incomplete;
     const contentChanged = !!html
       && (!target || collapsed(mainHtml(final)) !== collapsed(mainHtml(target)));
@@ -397,7 +401,7 @@ export default function createApplyCopy({
 
   async function smartOverwrite({
     source, target, path, snapshot, labels, hashing, version, loadVersionHtml, keptPolicy,
-    maxUnits, extra,
+    conflictPolicy, maxUnits, extra,
   }) {
     const cleanSource = source.cloneNode(true);
     removeLocTags(cleanSource);
@@ -415,6 +419,7 @@ export default function createApplyCopy({
       version,
       loadVersionDoc: loader.load,
       keptPolicy,
+      conflictPolicy,
       maxUnits,
     });
     const newlyReordered = !!result.reordered && result.seenOrder !== keptOrder;
@@ -461,9 +466,12 @@ export default function createApplyCopy({
       });
     }
     const html = toPageHtml(result.html, withLabels(metadata, labels));
-    const counts = await countUnits({
-      html, sourceHashes: result.sourceHashes, base: result.base || [], hashing,
-    });
+    const counts = {
+      ...(await countUnits({
+        html, sourceHashes: result.sourceHashes, base: result.base || [], hashing,
+      })),
+      skipped: result.skipped || 0,
+    };
     let baselineContent = 'n/a';
     if (result.newCards > 0) {
       baselineContent = loader.state || (result.embedded > 0 ? 'embedded' : 'missing');
@@ -481,9 +489,13 @@ export default function createApplyCopy({
   async function applyCopy({
     source, target = null, behavior = 'smart-overwrite', path, sourcePath, site, config,
     equivalentSites = [], recordBaseline = false, labels = {}, sourceVersion = '',
-    loadVersionHtml = null, keptPolicy = 'skip', normalizeImages, maxUnits = MAX_UNITS,
+    loadVersionHtml = null, keptPolicy = 'skip', conflictPolicy = CONFLICT_POLICY.keepLocal,
+    normalizeImages, maxUnits = MAX_UNITS,
   }) {
     if (!BEHAVIORS.includes(behavior)) throw new TypeError(`Unknown behavior: ${behavior}`);
+    if (!Object.values(CONFLICT_POLICY).includes(conflictPolicy)) {
+      throw new TypeError(`Unknown conflict policy: ${conflictPolicy}`);
+    }
     if (typeof source !== 'string' || !path) throw new TypeError('applyCopy requires source HTML and a path');
     const hashing = { site, config: { ...config, equivalentSites } };
     const sourceDoc = toDoc(source, 'source');
@@ -522,7 +534,7 @@ export default function createApplyCopy({
     let result;
     if (behavior === 'smart-overwrite') {
       result = await smartOverwrite({
-        ...options, loadVersionHtml, keptPolicy, maxUnits, extra,
+        ...options, loadVersionHtml, keptPolicy, conflictPolicy, maxUnits, extra,
       });
     } else if (behavior === 'create-only' && targetDoc) {
       result = finish({ html: null, outcome: OUTCOME.skipped, reason: 'exists' });
@@ -532,7 +544,7 @@ export default function createApplyCopy({
       const written = await overwrite(options);
       result = { ...written, report: { ...written.report, ...extra } };
     }
-    return settle(result, targetDoc);
+    return settle(result, targetDoc, behavior === 'smart-overwrite' && conflictPolicy);
   }
 
   async function markInSync({

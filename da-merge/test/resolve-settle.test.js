@@ -26,7 +26,7 @@ const page = (main, metadata = {}) => `<body><header></header><main><div>${main}
 }<footer></footer></body>`;
 
 const copy = (options) => v2Merge.applyCopy({
-  path: PATH, site, config, recordBaseline: true, ...options,
+  path: PATH, site, config, recordBaseline: true, conflictPolicy: 'review', ...options,
 });
 
 const hasMarkup = (html) => !!v2Merge.parse(html).querySelector(`${LOC_MARKERS}, da-diff-base`);

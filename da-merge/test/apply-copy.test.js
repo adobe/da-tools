@@ -32,7 +32,7 @@ const mainOf = (html, engine = mergeEngine) => doc(html, engine).querySelector('
 const metadataOf = (html) => getElementMetadata(doc(html).querySelector(DA_METADATA_SELECTOR));
 
 const copy = (options, engine = mergeEngine) => engine.applyCopy({
-  path: PATH, site, config, ...options,
+  path: PATH, site, config, conflictPolicy: 'review', ...options,
 });
 
 const marker = (el) => ({
@@ -138,6 +138,7 @@ describe('grouped diff markup', () => {
       dest: toDoc(dest),
       site,
       config,
+      conflictPolicy: 'review',
       loadVersionDoc: withBase ? async () => toDoc(base) : null,
     });
     return { ...result, found: markers(result.html), unmarkable: result.unmarkable.length };
@@ -796,7 +797,7 @@ describe('applyCopy', () => {
       expect(mainOf(result.html)).to.equal('<div><p>A local</p><p>B2</p></div>');
       expect(result.report.outcome).to.equal('written');
       expect(result.report.counts).to.deep.equal({
-        applied: 1, localUnits: 1, keptLocal: 0, needsReview: 0, unmarkable: 0,
+        applied: 1, localUnits: 1, skipped: 0, keptLocal: 0, needsReview: 0, unmarkable: 0,
       });
     });
 

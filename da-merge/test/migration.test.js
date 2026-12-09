@@ -44,7 +44,9 @@ const paragraphs = (html) => [...v2Merge.parse(html).querySelectorAll('main > di
 const groupsOf = (html) => v2Merge.diffSummary(html).groups;
 
 const rec = (base, memo = base, version = '') => ({ base, memo, version: base ? version : '' });
-const copy = (options) => v2Merge.applyCopy({ path: PATH, ...hashing, ...options });
+const copy = (options) => v2Merge.applyCopy({
+  path: PATH, ...hashing, conflictPolicy: 'review', ...options,
+});
 const smart = (source, target, options = {}) => copy({
   source: page(source), target, behavior: 'smart-overwrite', sourceVersion: 'v2', ...options,
 });

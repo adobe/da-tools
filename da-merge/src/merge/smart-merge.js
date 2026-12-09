@@ -17,6 +17,8 @@ import { REASON } from '../utils/markup.js';
 import { proposesChange, record } from '../utils/sync-state.js';
 import lcsMatches from '../utils/lcs.js';
 
+export const CONFLICT_POLICY = Object.freeze({ keepLocal: 'keep-local', review: 'review' });
+
 const toHashes = (blocks) => blocks.map(({ hash }) => hash);
 
 const isSection = ({ block }) => !!block?.isSection;
@@ -517,6 +519,63 @@ function insertsBesideKept({ cluster, context, local }) {
   };
 }
 
+function keepLocal({
+  cluster, context, kept, beside, local, upstream,
+}) {
+  const { sourceHunks, destHunks } = cluster;
+  if (context.records.segment(cluster.start, cluster.end)
+    .some(({ group, marker }) => group || marker)) return null;
+  const touched = new Set(destHunks.flatMap(indexesOf));
+  const covered = (hunk) => hunk.start < hunk.end && hunk.blocks.length <= hunk.end - hunk.start
+    && indexesOf(hunk).every((idx) => touched.has(idx));
+  const deletes = sourceHunks.filter((hunk) => !hunk.blocks.length);
+  const removed = deletes.length > 0 && destHunks.some((hunk) => hunk.blocks.length);
+  if (!kept) {
+    if (!sourceHunks.every(covered)) return null;
+    const repeated = deletes.flatMap(indexesOf)
+      .some((idx) => context.baseCounts.get(context.base[idx]) > 1);
+    if (removed && (repeated || context.addsBlocks)) return null;
+  }
+  const inserts = beside ? sourceHunks.filter(({ start, end }) => start === end).length : 0;
+  return {
+    blocks: beside ? beside.blocks : local,
+    outcome: 'skip',
+    skipped: sourceHunks.length - inserts,
+    removedUpstream: removed ? deletes.length : 0,
+    upstream,
+  };
+}
+
+function keptRecords(upstream, local, version) {
+  const out = [];
+  const pairGap = (theirs, ours) => {
+    let [i, j] = [0, 0];
+    while (i < theirs.length || j < ours.length) {
+      const mine = ours[j];
+      const their = theirs[i];
+      if (their && (isSection(their) || !mine)) {
+        out.push(record(their.hash, null, version));
+        i += 1;
+      } else if (isSection(mine) || !their) {
+        out.push(record(null, mine.hash, version));
+        j += 1;
+      } else {
+        out.push(record(their.hash, mine.hash, version));
+        i += 1;
+        j += 1;
+      }
+    }
+  };
+  const matches = [...lcsMatches(toHashes(upstream), toHashes(local)),
+    [upstream.length, local.length]];
+  matches.reduce((prev, [u, l]) => {
+    pairGap(upstream.slice(prev.u + 1, u), local.slice(prev.l + 1, l));
+    if (u < upstream.length) out.push(record(upstream[u].hash, upstream[u].hash, version));
+    return { u, l };
+  }, { u: -1, l: -1 });
+  return out;
+}
+
 function resolveConflict({ cluster, context, emitted }) {
   const { sourceHunks, destHunks } = cluster;
   const { dest, toDest, upstream } = context;
@@ -536,9 +595,12 @@ function resolveConflict({ cluster, context, emitted }) {
   }
   const kept = keptAgainst({ cluster, context, local: destBlocks });
   const beside = kept && insertsBesideKept({ cluster, context, local: destBlocks });
-  if (beside && (!beside.kept || context.keptPolicy !== 'mark')) {
-    return { ...beside, upstream: upstreamBlocks };
-  }
+  if (beside && !beside.kept) return { ...beside, upstream: upstreamBlocks };
+  const skipped = context.conflictPolicy !== CONFLICT_POLICY.review && keepLocal({
+    cluster, context, kept, beside, local: destBlocks, upstream: upstreamBlocks,
+  });
+  if (skipped) return skipped;
+  if (beside && context.keptPolicy !== 'mark') return { ...beside, upstream: upstreamBlocks };
   if (kept && context.keptPolicy !== 'mark') {
     return { blocks: destBlocks, outcome: 'kept', upstream: upstreamBlocks };
   }
@@ -560,8 +622,9 @@ function resolveConflict({ cluster, context, emitted }) {
   if (offered.length) {
     return { ...card, blocks: [...withMark(offered, 'upstream'), ...marked] };
   }
+  const removedUpstream = context.conflictPolicy === CONFLICT_POLICY.review ? deletes.length : 0;
   return {
-    ...card, blocks: marked, removedUpstream: deletes.length, removed: true,
+    ...card, blocks: marked, removedUpstream, removed: true,
   };
 }
 
@@ -709,7 +772,7 @@ const othersTagged = (records, groups = []) => records
 
 function mergeBlocks({
   base, records: stored, source, dest, applyMoves, fixed = new Set(), mergeList = null,
-  keptPolicy, version, pending, refresh, withdraw, splitGroups,
+  keptPolicy, conflictPolicy, version, pending, refresh, withdraw, splitGroups,
 }) {
   const {
     blocks: merged, matches, applied, reverted,
@@ -734,10 +797,14 @@ function mergeBlocks({
     .filter((idx) => idx >= 0));
   const breakHashes = new Set(toHashes([...merged, ...dest].filter(isSection)));
   const records = recordIndex(stored);
+  const inBase = new Set(base);
   const context = {
     base,
+    baseCounts: countHashes(base),
     records,
-    inBase: new Set(base),
+    inBase,
+    addsBlocks: sourceDiff.hunks.filter((hunk) => hunk.blocks.length > hunk.end - hunk.start)
+      .flatMap((hunk) => hunk.blocks).some((block) => !isSection(block) && !inBase.has(block.hash)),
     onPage: new Set(toHashes(dest)),
     isBaseBreak: (idx) => isBreak(idx) || breakHashes.has(base[idx]),
     dest,
@@ -747,6 +814,7 @@ function mergeBlocks({
     fixed,
     mergeList,
     keptPolicy,
+    conflictPolicy,
     pending,
     refresh,
     withdraw,
@@ -780,6 +848,7 @@ function mergeBlocks({
       });
     }
     if (outcome === 'apply' || outcome === 'converge') return [...fresh(resolved.blocks), ...trailing];
+    if (outcome === 'skip') return [...keptRecords(resolved.upstream, resolved.blocks, version), ...trailing];
     if (outcome === 'inserts') return fresh(resolved.upstream);
     if (outcome === 'besideKept') {
       return resolved.interleave(segment, (entry) => [{ block: entry }])
@@ -835,6 +904,7 @@ function mergeBlocks({
     for (let idx = from; idx < to; idx += 1) out.push(...records.segment(idx, idx + 1));
   };
   const add = (acc, resolved) => ({
+    skipped: acc.skipped + (resolved.skipped || 0),
     review: acc.review + (resolved.review || 0),
     removedUpstream: acc.removedUpstream + (resolved.removedUpstream || 0),
   });
@@ -857,7 +927,7 @@ function mergeBlocks({
     out.push(...clusterRecords(resolved, cluster, tagged));
     return { pos: cluster.end, ...add(acc, resolved) };
   }, {
-    pos: 0, review: 0, removedUpstream: 0,
+    pos: 0, skipped: 0, review: 0, removedUpstream: 0,
   });
   blocks.push(...destRange({
     start: end.pos, end: base.length, hunks: [], dest, toDest: context.toDest,
@@ -878,6 +948,7 @@ function mergeBlocks({
     cards,
     keptLocal: reports.kept,
     unmarkable: reports.unmarkable,
+    skipped: end.skipped,
     review: end.review,
     removedUpstream: end.removedUpstream,
     reordered: swapsAsBase.length > 0,
@@ -905,7 +976,7 @@ const keepsApplied = ({ tried, plain, pageOnly }) => {
     .map((block) => block.hash)
     .join();
   return sameBlocks(tried.blocks, plain.blocks)
-    && ['review', 'removedUpstream'].every((key) => tried[key] === plain[key])
+    && ['skipped', 'review', 'removedUpstream'].every((key) => tried[key] === plain[key])
     && ['keptLocal', 'unmarkable'].every((key) => tried[key].length === plain[key].length)
     && tried.applied.every((hash) => pageOnlyBefore(tried.blocks, hash)
       === pageOnlyBefore(plain.blocks, hash));
@@ -917,16 +988,19 @@ const keepsApplied = ({ tried, plain, pageOnly }) => {
  * @param {String[]} [params.base] ordered block hashes at the last rollout, without records
  * @param {{ hash: String }[]} params.source current upstream blocks
  * @param {{ hash: String }[]} params.dest current destination blocks
+ * @param {String} [params.conflictPolicy] `keep-local` (default) or `review`, see README.md
  * @returns {{ blocks: Object[], records: Object[], cards: Map, keptLocal: Object[],
- *   unmarkable: Object[], review: Number, removedUpstream: Number, reordered: Boolean,
+ *   unmarkable: Object[], skipped: Number, review: Number, removedUpstream: Number,
+ *   reordered: Boolean,
  *   swaps: String[], swapsAsBase: String[] }} `records` in page order: plain records, `{ card }`
  *   for new groups, `{ group, refreshed }` for refreshed ones, and records tagged with open groups.
  *   Fields and conflict rows: docs/rollout-smart-overwrite.md
  */
 export default function threeWayMerge({
   base: hashes = [], records = hashes.map((hash) => record(hash)), source, dest,
-  fixed = new Set(), mergeList = null, keptPolicy = 'skip', version = '', pending = {},
-  refresh = null, withdraw = null, splitGroups = null,
+  fixed = new Set(), mergeList = null, keptPolicy = 'skip',
+  conflictPolicy = CONFLICT_POLICY.keepLocal, version = '', pending = {}, refresh = null,
+  withdraw = null, splitGroups = null,
 }) {
   const base = records.filter((entry) => entry.base).map((entry) => entry.base);
   const baseKey = base.join();
@@ -937,6 +1011,7 @@ export default function threeWayMerge({
     cards: new Map(),
     keptLocal: [],
     unmarkable: [],
+    skipped: 0,
     review: 0,
     removedUpstream: 0,
     reordered: false,
@@ -956,6 +1031,7 @@ export default function threeWayMerge({
     fixed,
     mergeList,
     keptPolicy,
+    conflictPolicy,
     version,
     pending,
     refresh,

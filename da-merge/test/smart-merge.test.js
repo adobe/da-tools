@@ -10,7 +10,9 @@
  * governing permissions and limitations under the License.
  */
 import { expect } from './test-utils.js';
-import { threeWayMerge } from '../src/index.js';
+import { threeWayMerge as mergeWith } from '../src/index.js';
+
+const threeWayMerge = (params) => mergeWith({ conflictPolicy: 'review', ...params });
 
 const toBlocks = (str) => (str ? str.split(' ') : [])
   .map((hash) => ({ hash, block: hash.startsWith('|') ? { isSection: true } : {} }));
@@ -287,7 +289,8 @@ describe('threeWayMerge conflict reporting', () => {
   });
 });
 
-describe('threeWayMerge invariants (seeded random)', () => {
+['review', 'keep-local'].forEach((conflictPolicy) => describe(`threeWayMerge invariants (seeded random, ${conflictPolicy})`, () => {
+  const merge = (params) => mergeWith({ conflictPolicy, ...params });
   const rng = (seed) => {
     let state = seed % 2147483647;
     return () => {
@@ -360,8 +363,10 @@ describe('threeWayMerge invariants (seeded random)', () => {
       const base = Array.from({ length: Math.floor(random() * 7) }, () => pick(['A', 'B', 'C', 'D', 'E', '|']));
       const source = mutate(base, 's');
       const dest = mutate(base, 'd');
-      const { blocks, unmarkable, review } = threeWayMerge({ base, source: toBlocks(source.join(' ')), dest: toBlocks(dest.join(' ')) });
-      const skipped = unmarkable.length;
+      const {
+        blocks, unmarkable, review, skipped: kept,
+      } = merge({ base, source: toBlocks(source.join(' ')), dest: toBlocks(dest.join(' ')) });
+      const skipped = unmarkable.length + kept;
       const result = localKept(blocks);
       const label = `base=${base} source=${source} dest=${dest} result=${result} skipped=${skipped}`;
       const same = (a, b) => a.join() === b.join();
@@ -391,15 +396,16 @@ describe('threeWayMerge invariants (seeded random)', () => {
       const base = Array.from({ length: Math.floor(random() * 7) }, () => pick(['A', 'B', 'C', 'D', 'E', '|']));
       const source = toBlocks(mutate(base, 's').join(' '));
       const dest = toBlocks(mutate(base, 'd').join(' '));
-      const first = threeWayMerge({ base, source, dest });
+      const first = merge({ base, source, dest });
       // eslint-disable-next-line no-continue
       if (first.review) continue;
-      const second = threeWayMerge({ records: first.records, source, dest: first.blocks });
+      const second = merge({ records: first.records, source, dest: first.blocks });
       const label = `base=${base} source=${source.map(({ hash }) => hash)} dest=${dest.map(({ hash }) => hash)}`;
       // A move it put back can apply later, once the base no longer repeats the moved block.
       const content = ({ blocks }) => blocks.map(({ hash }) => hash).sort();
       expect(content(second), label).to.deep.equal(content(first));
       expect(second.review, label).to.equal(0);
+      expect(second.skipped, label).to.equal(0);
       expect(second.unmarkable.length, label).to.equal(first.unmarkable.length);
     }
   });
@@ -411,7 +417,7 @@ describe('threeWayMerge invariants (seeded random)', () => {
       const records = base.map((t) => ({ base: t, memo: decided.has(t) ? null : t, version: '' }));
       const source = mutate(base, 's');
       const dest = mutate(base.filter((t) => !decided.has(t)), 'd');
-      const { blocks } = threeWayMerge({
+      const { blocks } = merge({
         records, source: toBlocks(source.join(' ')), dest: toBlocks(dest.join(' ')),
       });
       const result = localKept(blocks);
@@ -424,4 +430,4 @@ describe('threeWayMerge invariants (seeded random)', () => {
       });
     }
   });
-});
+}));

@@ -33,7 +33,9 @@ const page = (main, metadata = {}) => `<body><header></header><main>${main}</mai
 
 const BASE = '<div><p>A</p><p>B</p><p>C</p></div>';
 const rec = (base, memo = base, version = '') => ({ base, memo, version: base ? version : '' });
-const copy = (options) => v2Merge.applyCopy({ path: PATH, ...hashing, ...options });
+const copy = (options) => v2Merge.applyCopy({
+  path: PATH, ...hashing, conflictPolicy: 'review', ...options,
+});
 const stateOf = (html) => v2Merge.readSyncState(html, PATH);
 const metadataOf = (html) => getElementMetadata(
   v2Merge.parse(html).querySelector(DA_METADATA_SELECTOR),
@@ -447,6 +449,7 @@ describe('sync state', () => {
       const lost = await lossy.applyCopy({
         path: PATH,
         ...hashing,
+        conflictPolicy: 'review',
         source: page('<div><p>A2</p><p>B</p><p>C</p></div>'),
         target,
         loadVersionHtml: async () => page('<div><p>Lost</p></div>'),

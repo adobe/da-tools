@@ -78,7 +78,8 @@ if (html) await save(path, html);
 | `sourcePath` | none | The source path, to detect a copy from a snapshot |
 | `sourceVersion` | `''` | Opaque id of the saved source version. Records written by this copy reference it. See [Base content](#base-content). |
 | `loadVersionHtml` | `null` | `async (id) => string \| null`: loads a saved source version, for the base content of new cards. See [Base content](#base-content). |
-| `keptPolicy` | `'skip'` | `smart-overwrite`: what to do when upstream changes a unit kept against upstream. `'skip'` keeps the page and reports it. `'mark'` marks a card. |
+| `conflictPolicy` | `'keep-local'` | `smart-overwrite`: what to do when the source and the page changed the same unit. `'keep-local'` keeps the page without markers where it can (see [Conflict policy](#conflict-policy)). `'review'` marks a card for every conflict. |
+| `keptPolicy` | `'skip'` | `smart-overwrite` with `conflictPolicy: 'review'`: what to do when upstream changes a unit kept against upstream. `'skip'` keeps the page and reports it. `'mark'` marks a card. Ignored with `'keep-local'`. |
 | `maxUnits` | `MAX_UNITS` (2000) | `smart-overwrite`: above this many units on one side, it falls back to `merge` |
 | `labels` | `{}` | `{ local, upstream }`: review tab labels |
 | `normalizeImages` | none | Connector hook `(sourceDoc, targetDoc)` |
@@ -90,7 +91,7 @@ if (html) await save(path, html);
 | `create-only` | Writes the source when the target is missing. Otherwise `skipped`, even when the target is empty. |
 | `overwrite` | Writes the source. Local edits are lost. |
 | `merge` | Marks every difference for review (2-way). Decisions stored in the sync state are not offered again. |
-| `smart-overwrite` | Merges the source and the target against the sync state (3-way, see [Sync state](#sync-state)). It applies changes made on one side only, and marks only conflicts. Open groups stay, and an upstream change in a group's region refreshes it. In a list with open items, the other items are merged one by one. |
+| `smart-overwrite` | Merges the source and the target against the sync state (3-way, see [Sync state](#sync-state)). It applies changes made on one side only. Conflicts follow `conflictPolicy`: by default the page wins without markers, and only the conflicts where that may be wrong are marked. Open groups stay, and an upstream change in a group's region refreshes it. In a list with open items, the other items are merged one by one. |
 
 `baseline` is the `syncstate` value the page holds after the copy, or `null`.
 
@@ -100,17 +101,17 @@ if (html) await save(path, html);
 |---|---|
 | `outcome` | `written`, `unchanged`, `skipped`, `needs-review`, or `incomplete` |
 | `reason` | The fallback reason, or `null` |
-| `counts` | `applied` (upstream units applied), `localUnits` (units only the page has), `keptLocal`, `needsReview` (open groups), `unmarkable` |
-| `keptLocal` | `smart-overwrite`: conflicts kept against upstream and skipped. Each is `{ records, upstream }`: the records of the range and the upstream unit hashes now. |
+| `counts` | `applied` (upstream units applied), `localUnits` (units only the page has), `skipped` (upstream changes the page kept with `'keep-local'`), `keptLocal`, `needsReview` (open groups), `unmarkable` |
+| `keptLocal` | `smart-overwrite` with `'review'`: conflicts kept against upstream and skipped. Each is `{ records, upstream }`: the records of the range and the upstream unit hashes now. Always empty with `'keep-local'`. |
 | `unmarkable` | `smart-overwrite`: conflicts the engine can't mark, as `{ records, upstream }` |
 | `groups` | The open groups: `{ id, reason, sides, kinds }` |
-| `removedUpstream` | Source deletions of units the page edited |
+| `removedUpstream` | Source deletions of units the page edited. With `'keep-local'`, only those kept without markers (counted in `skipped` too). |
 | `reordered` | Upstream reordered units the page keeps in the old order. Reported once per reorder. |
 | `contentChanged` | `html` changes the page content, not only its metadata |
 | `legacyHashes` | Stored hashes remapped to the current ones: hashes recorded before canonicalizing, and before whitespace inside `<pre>` counted |
 | `baselineContent` | `n/a`, `embedded`, `missing`, or `failed`: whether new cards got their `<da-diff-base>` |
 
-`outcome` is `incomplete` when `keptLocal` or `unmarkable` has entries and no group is open. The page may have been saved, but upstream changes are still pending on it. Don't treat it as fully rolled out, for example before a publish.
+`outcome` is `incomplete` with `conflictPolicy: 'review'` when `keptLocal` or `unmarkable` has entries and no group is open. The page may have been saved, but upstream changes are still pending on it. Don't treat it as fully rolled out, for example before a publish. With `'keep-local'`, a page with `unmarkable` entries is `needs-review` instead, and skipped changes don't change the outcome: they are done.
 
 `outcome` is `needs-review` whenever the page has open groups after the copy, even when `html` is `null`. Use `html === null` to tell that nothing was written. `counts.needsReview` counts the open groups on the page to save, or on the target when `html` is `null`. `contentChanged` is `true` when `html` changes the page content, not only its metadata.
 
@@ -157,7 +158,8 @@ The base hashes of the records are the common ancestor. The engine diffs base �
 | Upstream only | Applied | (u, u) with the new version |
 | Page only | Kept | Unchanged |
 | Both, same result | Kept | (u, u) |
-| Both, different, kept against upstream | `keptPolicy` | Unchanged |
+| Both, different, `'keep-local'` rows 1–3 (see [Conflict policy](#conflict-policy)) | Page kept, counted `skipped` | Upstream's units now, paired with the page's |
+| Both, different, kept against upstream | `'keep-local'`: as rows 1–3. `'review'`: `keptPolicy` | `'review'`: unchanged |
 | Both, different, otherwise | A card | Placeholder; the old records go to `pending` |
 | Both, can't be marked | Page kept, reported `unmarkable` | Unchanged |
 
@@ -165,7 +167,7 @@ A conflict is **kept against upstream** when every record upstream changed has m
 
 Upstream units inserted inside a range kept against upstream are applied, whatever `keptPolicy`: each lands between the records around it and records (u, u) with the new version. The decided records and the page's content for them stay as they are. When the same range also has an upstream change to a decided record, that change follows `keptPolicy` (`skip` applies the inserts and reports the range in `report.keptLocal`; `mark` marks one card for the whole range, inserts included). An insert in the same hunk as such a change (`A:L N:-` → `A2 X N` / `L`) can't be told apart from it and is kept and reported with it. Inserts that hold a section break are kept and reported too.
 
-A rollout never moves the record of a unit the page edited. A local edit stays undecided until an author sees an upstream change to that unit.
+With `'review'`, a rollout never moves the record of a unit the page edited. A local edit stays undecided until an author sees an upstream change to that unit. With `'keep-local'`, a conflict the page wins moves its records, as a decision to keep the page would.
 
 An open card keeps its old records. A later rollout that changes upstream in its region refreshes the card's source side and proposal, and keeps the local side. A card whose source side now equals its local side is cleared, and records (u, u). A card whose region upstream has returned to its old records' base, so that it proposes no change any more, is withdrawn, also when upstream has no other change: its markers go, the local side stays, and its old records come back in place of the placeholder. A resolved card that was never committed has no markers: its old records come back, so the page converges when it equals upstream, and gets a card again otherwise.
 
@@ -331,9 +333,30 @@ The next `merge`, or first rollout, honors them: a rejected source unit is left 
 
 The lower-level functions (`regionalDiff`, `smartMerge`, `smartRollout`, `getBlockHashes`, …), the sync state helpers (`parseSyncState`, `formatSyncState`, `commitRecords`), and helpers such as `removeLocTags` and `LOC_MARKERS` are exported too. They work on parsed documents and do not canonicalize.
 
-## Smart-overwrite conflicts
+## Conflict policy
 
-A conflict is a place where the source and the page both changed since the base. The engine asks only about content the author hasn't weighed against that change. Notation: base → source / page.
+A conflict is a place where the source and the page both changed since the base. Notation: base → source / page.
+
+`conflictPolicy: 'keep-local'` (the default) keeps the earlier smart-overwrite behavior: the page wins, and only the conflicts where that may be wrong are marked. The rows are those of da-nx's [smart overwrite](https://github.com/adobe/da-nx/blob/main/docs/rollout-smart-overwrite.md) conflict table:
+
+| # | Case (example) | Result | Report |
+|---|---|---|---|
+| 1 | Both edited the same unit (`A B C` → `A G C` / `A L C`) | `A L C`, records `A G:L C` | `skipped` |
+| 2 | The page deleted a unit the source edited (`A B C` → `A B2 C` / `A C`) | `A C`, records `A B2:- C` | `skipped` |
+| 3 | The source deleted a unit the page edited (`A B C` → `A C` / `A L C`) | `A L C`, records `A -:L C` | `skipped`, `removedUpstream` |
+| 4 | The source moved and edited a unit the page edited (`A X B C` → `A B C X2` / `A Xl B C`) | `Xl` as a local-only group, `X2` applied | `needs-review` |
+| 5 | The source removed one of two identical units, and the page edited one (`A B B C` → `A B C` / `A B Bl C`) | `Bl` as a local-only group | `needs-review` |
+| 6 | The source's change spans units the page didn't touch (`A B C` → `A2 Y B C` / `L B C`) | One group with both sides | `needs-review` |
+| 7–8 | Any other conflict the engine can't mark (see below) | The page's version, no markers | `unmarkable`, `needs-review` |
+
+- Rows 1–3 are the conflicts where every unit the source changed or deleted was also changed or deleted by the page, and the source added nothing there. Like row 3, rows 4 and 5 have a source deletion of a unit the page edited: a deleted unit that repeats in the base is row 5; otherwise, when the source also added a new unit anywhere on the page (a possible move), row 4. Rows 4–6 are cards, as with `'review'`, but don't count in `removedUpstream`.
+- Rows 1–3 write no markers. The records of the range become the source's units now, paired with the page's units by position (section breaks only with equal breaks): `(u, l)`, `(u, -)` for a source unit the page doesn't have, `(-, l)` for a page unit the source doesn't have. So the change is not reported again, and a later source change to the same unit is a conflict again.
+- A conflict kept against upstream (an earlier card the author preserved, or an earlier skipped change) is kept the same way, whatever `keptPolicy`: the page stays, its records move to the source's units, and it counts in `skipped`. Upstream inserts in its range are applied.
+- Rows 7–8 keep their records and are reported on every rollout until an author changes the page.
+
+The values are exported as `CONFLICT_POLICY` (`keepLocal`, `review`). Another value throws a `TypeError`.
+
+`conflictPolicy: 'review'` asks only about content the author hasn't weighed against the change: every conflict is a card, except those kept against upstream (`keptPolicy`) and those it can't mark:
 
 | Case (example) | Result |
 |---|---|
@@ -352,9 +375,10 @@ A conflict is a place where the source and the page both changed since the base.
 | New source units would land before the page's first section | The page's version, no markers. Reported in `report.unmarkable`. |
 
 - Every group has reason `both-changed`, or `previously-kept-local` with `keptPolicy: 'mark'`.
+- With `'keep-local'`, the cases of this table that fit rows 1–3 above are kept without markers instead, for example the page adding a section break between units both sides edited. The others are marked or reported as here.
 - Markers stay inside the page's existing `main > div` sections. Section breaks are never marked. A group never spans a section break.
 - A conflict that touches an open group refreshes the group, or is reported in `report.unmarkable` when it can't.
-- No outcome moves a record past an upstream change that was not applied, decided, or kept. A skipped or unmarkable change is reported again on every rollout.
+- No outcome moves a record past an upstream change that was not applied, decided, or kept. An unmarkable change, and with `'review'` a skipped one, is reported again on every rollout. A change skipped with `'keep-local'` is decided.
 
 ## Merge rules
 

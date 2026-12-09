@@ -363,6 +363,7 @@ describe('smartMerge', () => {
     const result = await smartMerge({
       site: 'site',
       config: {},
+      conflictPolicy: 'review',
       base: await hashes(toDoc(base)),
       source: toDoc(source),
       dest: toDoc(dest),
@@ -379,6 +380,7 @@ describe('smartMerge', () => {
     const result = await smartMerge({
       site: 'site',
       config: {},
+      conflictPolicy: 'review',
       base: await hashes(mainDoc(base)),
       source: mainDoc(source),
       dest: mainDoc(dest),
@@ -618,6 +620,7 @@ describe('smartMerge', () => {
     const { html, unmarkable, review } = await smartMerge({
       site: 'site',
       config: {},
+      conflictPolicy: 'review',
       base: await hashes(doc('<div><p>A</p></div>')),
       source: doc('<div><p>G</p></div><div id="global"><p>A</p></div>'),
       dest: doc('<div><p>L</p></div><div id="local"><p>A</p></div>'),
