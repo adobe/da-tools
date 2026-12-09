@@ -94,7 +94,22 @@ function versionTable(records, pending) {
   return table.length ? table : [''];
 }
 
-export function formatSyncState({ path, records, pending = {} }) {
+function repoint({ records, pending = {} }, upstream, id) {
+  const current = new Set(upstream);
+  const move = (rec) => (rec.base && current.has(rec.base) ? { ...rec, version: id } : rec);
+  return {
+    records: records.map((rec) => (rec.group ? rec : move(rec))),
+    pending: Object.fromEntries(Object.entries(pending).map(([group, entry]) => [group, {
+      ...entry,
+      span: entry.span.map(move),
+      version: entry.proposal.every((hash) => current.has(hash)) ? id : entry.version,
+    }])),
+  };
+}
+
+export function formatSyncState(state, { upstream = [], version: id = '' } = {}) {
+  const { path } = state;
+  const { records, pending = {} } = id ? repoint(state, upstream, id) : state;
   const groups = records.filter((rec) => rec.group).map(({ group }) => group);
   const entries = [...new Set(groups)].filter((group) => pending[group])
     .map((group) => ({ group, ...pending[group] }));

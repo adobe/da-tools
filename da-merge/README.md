@@ -146,6 +146,8 @@ pending     = <group id>=<span>><proposal hashes>[><before>/<after>][@<n>];…
 
 Hashes are 12 hex characters, from canonical units with links normalized for `site` and `config`. A state stored for another path is ignored, as for a copied page. A value the engine can't read counts as no state.
 
+A copy that writes the state with a `sourceVersion` points every record whose base the current upstream still has, in the records and in pending spans, at that version: the current version holds the same unit. A pending entry's proposal moves too when the current upstream has all of it. Records whose base upstream no longer has (a unit kept against upstream that upstream changed again, a decided deletion of a changed unit, a unit an open card changes) keep their version. Only version references move; hashes stay. So the version table usually holds one id. A copy that writes nothing doesn't rewrite the state just to move them, and without a `sourceVersion` the references stay as they are.
+
 ### Merge model
 
 The base hashes of the records are the common ancestor. The engine diffs base → upstream and base → page, both aligned by order (LCS), and merges the hunks (diff3):
@@ -200,7 +202,7 @@ An open card keeps its old records. A later rollout that changes upstream in its
 A card shows what each side changed against the base. The base is upstream content, so it comes from saved source versions. The engine has no I/O: the caller saves the versions and loads them.
 
 1. At a copy that writes, get an id for the current source: the newest saved version when its content equals the source, or a new one. Pass it as `sourceVersion`.
-2. Pass `loadVersionHtml(id)`. The engine calls it only for new cards, at most once per id, with the versions their records reference.
+2. Pass `loadVersionHtml(id)`. The engine calls it only for new cards, at most once per id, with the versions their records reference. Since every write points the records of unchanged units at the current version (see [Sync state](#sync-state)), that is usually the version of the last copy that wrote.
 3. A version that is missing, can't be read, or doesn't hold the unit counts as no base content: `report.baselineContent` is `missing` or `failed`, and the card has no `<da-diff-base>`.
 
 No target version is needed.

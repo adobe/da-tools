@@ -75,7 +75,7 @@ before(async () => {
   }));
 });
 
-const inherited = (hashes = H.base) => hashes.map((hash) => rec(hash));
+const inherited = (hashes = H.base, version = '') => hashes.map((hash) => rec(hash, hash, version));
 const rolloutBase = (hashes = H.base, path = PATH) => ['rolloutBase', formatRolloutBase(path, hashes)];
 const closingC2 = () => [['Closing C', 'Closing C2']];
 
@@ -87,7 +87,7 @@ describe('migration from legacy rows', () => {
       expect(result.report.outcome).to.equal(OUTCOME.written);
       expect(result.report.counts.applied).to.equal(1);
       expect(paragraphs(result.html)).to.deep.equal(['Paragraph A local', 'Paragraph B', 'Closing C2']);
-      const records = [...inherited(H.base.slice(0, 7)), rec(H.PC2, H.PC2, 'v2')];
+      const records = [...inherited(H.base.slice(0, 7), 'v2'), rec(H.PC2, H.PC2, 'v2')];
       expect(rowsOf(result.html)).to.deep.equal([TITLE, stateRow(records)]);
       const again = await smart(edit(...closingC2()), result.html);
       expect(again.html).to.equal(null);
@@ -104,8 +104,8 @@ describe('migration from legacy rows', () => {
       expect(result.report.baselineContent).to.equal('missing');
       expect(calls).to.deep.equal([]);
       expect(result.html).to.not.include('da-diff-base');
-      const records = inherited();
-      const pending = { g1: { span: [records[2]], proposal: [H.PA2], version: 'v2' } };
+      const records = inherited(H.base, 'v2');
+      const pending = { g1: { span: [rec(H.PA)], proposal: [H.PA2], version: 'v2' } };
       expect(rowsOf(result.html)).to.deep.equal([
         stateRow([...records.slice(0, 2), { group: 'g1' }, ...records.slice(3)], pending),
       ]);
@@ -162,8 +162,8 @@ describe('migration from legacy rows', () => {
       const result = await smart(upstream(), target);
       expect(paragraphs(result.html)).to.deep.equal(['Paragraph A', 'Paragraph B', 'Closing C2']);
       expect(groupsOf(result.html)).to.deep.equal([]);
-      const [S, HERO, PA, PB, S2, COLS, LIST] = inherited();
-      const records = [S, HERO, PA, rec(H.X, null), PB, S2, rec(H.Y, null), COLS, LIST,
+      const [S, HERO, PA, PB, S2, COLS, LIST] = inherited(H.base, 'v2');
+      const records = [S, HERO, PA, rec(H.X, null, 'v2'), PB, S2, rec(H.Y, null, 'v2'), COLS, LIST,
         rec(H.PC2, H.PC2, 'v2')];
       expect(rowsOf(result.html)).to.deep.equal([TITLE, stateRow(records)]);
       const again = await smart(upstream(), result.html);
@@ -199,7 +199,7 @@ describe('migration from legacy rows', () => {
       expect(skipped.html).to.equal(null);
       expect(skipped.report.outcome).to.equal(OUTCOME.incomplete);
       expect(skipped.report.keptLocal)
-        .to.deep.equal([{ records: [rec(H.X, null)], upstream: [H.X2] }]);
+        .to.deep.equal([{ records: [rec(H.X, null, 'v2')], upstream: [H.X2] }]);
       const marked = await smart(changed, migrated.html, { sourceVersion: 'v3', keptPolicy: 'mark' });
       expect(groupsOf(marked.html).map(({ reason }) => reason))
         .to.deep.equal([REASON.previouslyKeptLocal]);
@@ -213,11 +213,11 @@ describe('migration from legacy rows', () => {
       expect(quiet.report.outcome).to.equal(OUTCOME.unchanged);
       const result = await smart(edit(['<p>Paragraph B</p>', `${X}<p>Paragraph B</p>`], ...closingC2()), target);
       expect(paragraphs(result.html)).to.deep.equal(['Paragraph A', 'Paragraph B', 'Closing C2']);
-      const [S, HERO, PA, PB, S2, COLS, LIST] = inherited();
+      const [S, HERO, PA, PB, S2, COLS, LIST] = inherited(H.base, 'v2');
       expect(rowsOf(result.html)).to.deep.equal([
         TITLE,
         ['rejectedHashes', 'aaaaaaaaaaaa'],
-        stateRow([S, HERO, PA, rec(H.X, null), PB, S2, COLS, LIST, rec(H.PC2, H.PC2, 'v2')]),
+        stateRow([S, HERO, PA, rec(H.X, null, 'v2'), PB, S2, COLS, LIST, rec(H.PC2, H.PC2, 'v2')]),
       ]);
       const next = await smart(edit(['<p>Paragraph B</p>', `${X}<p>Paragraph B</p>`], ['Closing C', 'Closing C3']), result.html);
       expect(rowsOf(next.html).slice(0, 2)).to.deep.equal([TITLE, ['rejectedHashes', 'aaaaaaaaaaaa']]);
@@ -228,10 +228,10 @@ describe('migration from legacy rows', () => {
       const target = page(F, [rolloutBase(), ['rejectedHashes', H.rX]]);
       const result = await smart(twice, target);
       expect(paragraphs(result.html)).to.deep.equal(['Paragraph A', 'Paragraph B', 'Closing C2']);
-      const [S, HERO, PA, PB, S2, COLS, LIST] = inherited();
+      const [S, HERO, PA, PB, S2, COLS, LIST] = inherited(H.base, 'v2');
       expect(rowsOf(result.html)).to.deep.equal([
         ['rejectedHashes', H.rX],
-        stateRow([S, HERO, PA, rec(H.X, null), PB, rec(H.X, null), S2, COLS, LIST,
+        stateRow([S, HERO, PA, rec(H.X, null, 'v2'), PB, rec(H.X, null, 'v2'), S2, COLS, LIST,
           rec(H.PC2, H.PC2, 'v2')]),
       ]);
       const next = await smart(twice, result.html);
@@ -249,10 +249,10 @@ describe('migration from legacy rows', () => {
       expect(same.html).to.equal(null);
       const twice = await smart(edit(['<p>Paragraph B</p>', `${X}<p>Paragraph B</p>${X}`], ...closingC2()), target);
       expect(paragraphs(twice.html)).to.deep.equal(['Paragraph A', 'Paragraph X', 'Paragraph B', 'Closing C2']);
-      const [S, HERO, PA, PX, PB, S2, COLS, LIST] = inherited(base);
+      const [S, HERO, PA, PX, PB, S2, COLS, LIST] = inherited(base, 'v2');
       expect(rowsOf(twice.html)).to.deep.equal([
         ['rejectedHashes', H.rX],
-        stateRow([S, HERO, PA, PX, PB, rec(H.X, null), S2, COLS, LIST, rec(H.PC2, H.PC2, 'v2')]),
+        stateRow([S, HERO, PA, PX, PB, rec(H.X, null, 'v2'), S2, COLS, LIST, rec(H.PC2, H.PC2, 'v2')]),
       ]);
     });
   });
@@ -265,7 +265,7 @@ describe('migration from legacy rows', () => {
       const result = await smart(edit(...closingC2()), target);
       expect(paragraphs(result.html)).to.deep.equal(['Paragraph A', 'Paragraph B', 'Local note', 'Closing C2']);
       expect(groupsOf(result.html)).to.deep.equal([]);
-      const records = [...inherited(H.base.slice(0, 7)), rec(H.PC2, H.PC2, 'v2')];
+      const records = [...inherited(H.base.slice(0, 7), 'v2'), rec(H.PC2, H.PC2, 'v2')];
       expect(rowsOf(result.html)).to.deep.equal([TITLE, stateRow(records)]);
       const next = await smart(edit(['Paragraph A', 'Paragraph A upstream'], ...closingC2()), result.html);
       expect(groupsOf(next.html)).to.deep.equal([]);
@@ -311,9 +311,9 @@ describe('migration from legacy rows', () => {
       const restored = await smart(edit(['<p>Paragraph B</p>', `${X}<p>Paragraph B</p>`], ['Closing C', 'Closing C3']), first.html, { sourceVersion: 'v3' });
       expect(groupsOf(restored.html)).to.deep.equal([]);
       expect(paragraphs(restored.html)).to.deep.equal(['Paragraph A', 'Paragraph B', 'Closing C3']);
-      const [S, HERO, PA, PB, S2, COLS, LIST] = records;
+      const [S, HERO, PA, PB, S2, COLS, LIST] = inherited(H.base, 'v3');
       expect(rowsOf(restored.html)).to.deep.equal([
-        TITLE, stateRow([S, HERO, PA, rec(H.X, null), PB, S2, COLS, LIST, rec(await unitOf('<p>Closing C3</p>'), undefined, 'v3')]),
+        TITLE, stateRow([S, HERO, PA, rec(H.X, null, 'v3'), PB, S2, COLS, LIST, rec(await unitOf('<p>Closing C3</p>'), undefined, 'v3')]),
       ]);
     });
 
@@ -323,8 +323,8 @@ describe('migration from legacy rows', () => {
       const source = edit(['<p>Paragraph B</p>', `${X}<p>Paragraph B</p>`], ...closingC2());
       const result = await smart(source, target);
       expect(paragraphs(result.html)).to.deep.equal(['Paragraph A', 'Paragraph B', 'Closing C2']);
-      const [S, HERO, PA, PB, S2, COLS, LIST] = H.base.map((hash) => rec(hash, hash, 'v1'));
-      const records = [S, HERO, PA, rec(H.X, null), PB, S2, COLS, LIST, rec(H.PC2, H.PC2, 'v2')];
+      const [S, HERO, PA, PB, S2, COLS, LIST] = inherited(H.base, 'v2');
+      const records = [S, HERO, PA, rec(H.X, null, 'v2'), PB, S2, COLS, LIST, rec(H.PC2, H.PC2, 'v2')];
       expect(rowsOf(result.html)).to.deep.equal([['rejectedHashes', 'aaaaaaaaaaaa'], stateRow(records)]);
       const again = await smart(source, result.html);
       expect(again.html).to.equal(null);
@@ -365,11 +365,11 @@ describe('migration from legacy rows', () => {
     ]);
     const result = await smart(edit(['<p>Paragraph B</p>', `${X}<p>Paragraph B</p>`], ...closingC2()), target);
     expect(paragraphs(result.html)).to.deep.equal(['Paragraph A', 'Paragraph B', 'Closing C2']);
-    const [S, HERO, PA, PB, S2, COLS, LIST] = inherited();
+    const [S, HERO, PA, PB, S2, COLS, LIST] = inherited(H.base, 'v2');
     expect(rowsOf(result.html)).to.deep.equal([
       TITLE,
       ['rejectedHashes', 'aaaaaaaaaaaa'],
-      stateRow([S, HERO, PA, rec(H.X, null), PB, S2, COLS, LIST, rec(H.PC2, H.PC2, 'v2')]),
+      stateRow([S, HERO, PA, rec(H.X, null, 'v2'), PB, S2, COLS, LIST, rec(H.PC2, H.PC2, 'v2')]),
     ]);
   });
 
@@ -402,7 +402,7 @@ describe('migration from legacy rows', () => {
       const result = await smart(edit(...closingC2()), target);
       expect(groupsOf(result.html)).to.deep.equal([]);
       expect(rowsOf(result.html)).to.deep.equal([
-        stateRow([...inherited(H.base.slice(0, 7)), rec(H.PC2, H.PC2, 'v2')], {}, 'SyncState'),
+        stateRow([...inherited(H.base.slice(0, 7), 'v2'), rec(H.PC2, H.PC2, 'v2')], {}, 'SyncState'),
       ]);
     });
   });
@@ -420,10 +420,10 @@ describe('migration from legacy rows', () => {
     expect(result.report.legacyHashes).to.be.greaterThan(1);
     expect(result.html).to.not.include('finish()');
     expect(groupsOf(result.html)).to.deep.equal([]);
-    const [S, HERO, PA, ...rest] = inherited(H.base.slice(0, 7));
+    const [S, HERO, PA, ...rest] = inherited(H.base.slice(0, 7), 'v2');
     const preHash = await unitOf(pre);
     expect(rowsOf(result.html)).to.deep.equal([
-      stateRow([S, HERO, PA, rec(preHash, null), ...rest, rec(H.PC2, H.PC2, 'v2')]),
+      stateRow([S, HERO, PA, rec(preHash, null, 'v2'), ...rest, rec(H.PC2, H.PC2, 'v2')]),
     ]);
   });
 
@@ -440,7 +440,8 @@ describe('migration from legacy rows', () => {
       expect(groupsOf(result.html).map(({ id }) => id)).to.deep.equal(['g1']);
       expect(paragraphs(result.html)).to.include('Closing C2');
       expect(rowsOf(result.html)).to.deep.equal([
-        stateRow([...inherited(H.base.slice(0, 7)), rec(H.PC2, H.PC2, 'v2')]),
+        stateRow([...inherited(H.base.slice(0, 2), 'v2'), rec(H.PA),
+          ...inherited(H.base.slice(3, 7), 'v2'), rec(H.PC2, H.PC2, 'v2')]),
       ]);
       const resolved = v2Merge.resolveHtml(result.html, 'g1', CHOICE.mine, hashing);
       expect(v2Merge.commitReviewHtml(resolved, hashing))
@@ -474,9 +475,9 @@ describe('migration from legacy rows', () => {
     const result = await smart(edit(['<p>Paragraph B</p>', `<p>Paragraph B upstream</p>${X}`]), target);
     expect(groupsOf(result.html)).to.deep.equal([]);
     expect(paragraphs(result.html)).to.deep.equal(['Paragraph A local', 'Paragraph B upstream', 'Closing C']);
-    const [S, HERO, PA, , ...rest] = inherited();
+    const [S, HERO, PA, , ...rest] = inherited(H.base, 'v2');
     expect(rowsOf(result.html)).to.deep.equal([
-      TITLE, stateRow([S, HERO, PA, rec(H.PB2, H.PB2, 'v2'), rec(H.X, null), ...rest]),
+      TITLE, stateRow([S, HERO, PA, rec(H.PB2, H.PB2, 'v2'), rec(H.X, null, 'v2'), ...rest]),
     ]);
   });
 
@@ -561,7 +562,7 @@ describe('migration from legacy rows', () => {
       expect(rowsOf(next.html).map(([key]) => key)).to.deep.equal(['syncstate']);
       expect(groupsOf(next.html).map(({ kinds }) => kinds)).to.deep.equal([['removed']]);
       expect(stateOf(next.html).pending.g1).to.deep.equal({
-        span: [rec(H.PA2, null), rec(H.PA, H.PA, 'v1')], proposal: [H.PA2], version: 'v2',
+        span: [rec(H.PA2, null, 'v2'), rec(H.PA, H.PA, 'v1')], proposal: [H.PA2], version: 'v2',
       });
       const kept = v2Merge.resolveHtml(next.html, 'g1', CHOICE.mine, hashing);
       const committed = v2Merge.commitReviewHtml(kept, hashing);

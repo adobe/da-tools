@@ -127,6 +127,9 @@ export default function createApplyCopy({
     getSectionedMain, smartRollout, decide, twoWay, reviewRecords,
   } = smart;
 
+  const current = async (doc, version, hashing) => (version
+    ? { upstream: await getBlockHashes({ doc, ...hashing }), version } : {});
+
   const toDoc = (html, side) => {
     const canonical = parse(canonicalize(html));
     if (contentOf(canonical) !== contentOf(parse(html))) {
@@ -321,7 +324,11 @@ export default function createApplyCopy({
         const dropKeys = ['acceptedhashes'];
         const stale = baseline !== storedState(metadataEl)
           || [ROLLOUT_BASE_KEY, ROLLOUT_ORDER_KEY, ...dropKeys].some((key) => key in stored);
-        if (stale) html = withSyncStateRow(target, baseline, { dropKeys });
+        if (stale) {
+          const upstream = await current(cleanSource, version, hashing);
+          baseline = formatSyncState({ path, ...next }, upstream);
+          html = withSyncStateRow(target, baseline, { dropKeys });
+        }
       } else if (!snapshot && SYNC_ROWS.some((key) => key in stored)) {
         html = withSyncStateRow(target, null);
       }
@@ -346,7 +353,10 @@ export default function createApplyCopy({
     if (!snapshot) {
       SYNC_ROWS.forEach((key) => delete metadata[key]);
       if (recording) {
-        baseline = formatSyncState({ path, ...result.state });
+        baseline = formatSyncState(
+          { path, ...result.state },
+          await current(cleanSource, version, hashing),
+        );
         setSyncState(metadata, baseline, result.rejectedLeft);
       }
     }
@@ -426,8 +436,13 @@ export default function createApplyCopy({
     }
     const metadata = result.daMetadata;
     let baseline = keptState;
+    let unmoved = keptState;
     if (!snapshot) {
-      baseline = formatSyncState({ path, ...result.state });
+      unmoved = formatSyncState({ path, ...result.state });
+      baseline = formatSyncState(
+        { path, ...result.state },
+        await current(cleanSource, version, hashing),
+      );
       setSyncState(metadata, baseline, result.rejectedLeft);
       if (order) metadata[ROLLOUT_ORDER_KEY] = order;
       else delete metadata[ROLLOUT_ORDER_KEY];
@@ -439,10 +454,10 @@ export default function createApplyCopy({
     }
     const legacyRows = [ROLLOUT_BASE_KEY, 'acceptedhashes'].some((key) => key in destMetadata)
       || hashList(destMetadata.rejectedhashes).join() !== hashList(metadata.rejectedhashes).join();
-    if (target && !snapshot && result.pageChanged === false && baseline === keptState
+    if (target && !snapshot && result.pageChanged === false && unmoved === keptState
       && keepOrder && !legacyRows) {
       return finish({
-        html: null, outcome: OUTCOME.unchanged, baseline, extra: reportExtra,
+        html: null, outcome: OUTCOME.unchanged, baseline: keptState, extra: reportExtra,
       });
     }
     const html = toPageHtml(result.html, withLabels(metadata, labels));
