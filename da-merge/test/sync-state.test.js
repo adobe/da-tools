@@ -381,6 +381,17 @@ describe('sync state', () => {
       expect(textOf(result.html)).to.equal('C');
     });
 
+    it('applies an upstream insert between decided deletions and keeps them out', async () => {
+      const target = withState('<div><p>A</p><p>D</p></div>', [rec(H.S), rec(H.A), rec(H.B, null), rec(H.C, null), rec(H.D)]);
+      const source = page('<div><p>A</p><p>B</p><p>X</p><p>C</p><p>D</p></div>');
+      const result = await copy({ source, target, sourceVersion: 'v2' });
+      expect(result.report.outcome).to.equal(OUTCOME.written);
+      expect(result.report.keptLocal).to.deep.equal([]);
+      expect(textOf(result.html)).to.equal('AXD');
+      expect(stateOf(result.html).records)
+        .to.deep.equal([rec(H.S), rec(H.A), rec(H.B, null), rec(H.X, H.X, 'v2'), rec(H.C, null), rec(H.D)]);
+    });
+
     it('migrates rolloutbase and rejected hashes, and drops the old rows', async () => {
       const target = page(BASE, {
         rolloutbase: formatRolloutBase(PATH, [H.S, H.A, H.B, H.C]),

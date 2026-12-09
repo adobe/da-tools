@@ -492,6 +492,31 @@ function keptAgainst({ cluster, context, local }) {
   return indexes.length > 0 && decided && memo.join() === toHashes(local).join();
 }
 
+// Upstream's pure inserts inside a kept range apply between the kept records (see README.md).
+function insertsBesideKept({ cluster, context, local }) {
+  const inserts = cluster.sourceHunks.filter(({ start, end }) => start === end);
+  if (!inserts.length || inserts.some(({ blocks }) => blocks.some(hasBreak))) return null;
+  const at = new Map(inserts.map(({ start, blocks }) => [start, blocks]));
+  const interleave = (entries, own) => {
+    let pos = cluster.start;
+    return entries.flatMap((entry) => {
+      if (!entry.base) return own(entry);
+      const added = at.get(pos) ?? [];
+      pos += 1;
+      return [...added.map((block) => ({ block, inserted: true })), ...own(entry)];
+    });
+  };
+  const queue = [...local];
+  const blocks = interleave(
+    context.records.interior(cluster.start, cluster.end),
+    ({ memo }) => (memo ? [{ block: queue.shift() }] : []),
+  ).map(({ block }) => block);
+  const kept = inserts.length < cluster.sourceHunks.length;
+  return {
+    blocks, outcome: 'besideKept', kept, interleave,
+  };
+}
+
 function resolveConflict({ cluster, context, emitted }) {
   const { sourceHunks, destHunks } = cluster;
   const { dest, toDest, upstream } = context;
@@ -510,6 +535,10 @@ function resolveConflict({ cluster, context, emitted }) {
     });
   }
   const kept = keptAgainst({ cluster, context, local: destBlocks });
+  const beside = kept && insertsBesideKept({ cluster, context, local: destBlocks });
+  if (beside && (!beside.kept || context.keptPolicy !== 'mark')) {
+    return { ...beside, upstream: upstreamBlocks };
+  }
   if (kept && context.keptPolicy !== 'mark') {
     return { blocks: destBlocks, outcome: 'kept', upstream: upstreamBlocks };
   }
@@ -743,14 +772,19 @@ function mergeBlocks({
     const segment = records.segment(start, end);
     const trailing = records.trailing(start, end);
     const { outcome } = resolved;
-    if (outcome === 'kept' || outcome === 'unmarkable') {
-      reports[outcome].push({
+    const reported = resolved.kept ? 'kept' : outcome;
+    if (reported === 'kept' || reported === 'unmarkable') {
+      reports[reported].push({
         records: records.interior(start, end).map(bare),
         upstream: toHashes(resolved.upstream),
       });
     }
     if (outcome === 'apply' || outcome === 'converge') return [...fresh(resolved.blocks), ...trailing];
     if (outcome === 'inserts') return fresh(resolved.upstream);
+    if (outcome === 'besideKept') {
+      return resolved.interleave(segment, (entry) => [{ block: entry }])
+        .map(({ block, inserted }) => (inserted ? record(block.hash, block.hash, version) : block));
+    }
     if (outcome === 'cleared') {
       return [...fresh(resolved.blocks),
         ...trailing.filter((entry) => !resolved.groups.includes(entry.group))];

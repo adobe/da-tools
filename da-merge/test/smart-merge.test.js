@@ -91,6 +91,46 @@ describe('threeWayMerge', () => {
     });
   });
 
+  // An upstream insert inside a range kept against upstream applies; the decided records stay.
+  const insertCases = [
+    ['applies an upstream insert between two decided deletions', 'A U:- G:- C', 'A U W G C', 'A C',
+      'A W C', 'A U:- W G:- C', 0],
+    ['applies an upstream insert next to a unit kept against upstream', 'A:L N:- B', 'A X N B', 'L B',
+      'L X B', 'A:L X N:- B', 0],
+    ['applies an upstream insert and reports a change to a kept unit beside it', 'A:L N:- M:- B',
+      'A2 N X M B', 'L B', 'L X B', 'A:L N:- X M:- B', 1],
+    ['keeps and reports an insert it cannot tell apart from a change to a kept unit', 'A:L N:- M:- B',
+      'A2 X N M B', 'L B', 'L B', 'A:L N:- M:- B', 1],
+  ];
+
+  insertCases.forEach(([name, records, source, dest, expected, recorded, kept]) => {
+    it(name, () => {
+      const { blocks, records: next, keptLocal } = threeWayMerge({
+        records: toRecords(records), source: toBlocks(source), dest: toBlocks(dest),
+      });
+      expect(blocks.map(({ hash }) => hash).join(' ')).to.equal(expected);
+      expect(fromRecords(next)).to.equal(recorded);
+      expect(keptLocal).to.have.length(kept);
+    });
+  });
+
+  it('reports what upstream has now for a kept change beside an applied insert', () => {
+    const { keptLocal } = threeWayMerge({
+      records: toRecords('A:L N:- M:- B'), source: toBlocks('A2 N X M B'), dest: toBlocks('L B'),
+    });
+    expect(keptLocal).to.deep.equal([{
+      records: toRecords('A:L N:- M:-'), upstream: ['A2', 'N', 'X', 'M'],
+    }]);
+  });
+
+  it('applies an upstream insert inside a kept range with keptPolicy mark', () => {
+    const { blocks, review } = threeWayMerge({
+      records: toRecords('A U:- G:- C'), source: toBlocks('A U W G C'), dest: toBlocks('A C'), keptPolicy: 'mark',
+    });
+    expect(blocks.map(({ hash }) => hash).join(' ')).to.equal('A W C');
+    expect(review).to.equal(0);
+  });
+
   const sectioned = (str) => str.split(' ')
     .map((hash) => ({ hash, block: hash.startsWith('S') ? { isSection: true } : {} }));
   const hashesOf = (list) => list.map(({ hash }) => hash).join(' ');
