@@ -45,16 +45,22 @@ function parseRecord(text, versions) {
   return record(sideOf(base), sideOf(memo), version);
 }
 
+const hashList = (text) => (text ? text.split(',') : []);
+
+const withContext = (entry, before, after) => (before.length || after.length
+  ? { ...entry, context: { before, after } } : entry);
+
 function parsePending(text, versions) {
-  const match = text.match(/^([^=]+)=([^>]*)>([^@]*)(?:@(\d+))?$/);
+  const match = text.match(/^([^=]+)=([^>]*)>([^>@]*)(?:>([^>/@]*)\/([^>/@]*))?(?:@(\d+))?$/);
   if (!match || !GROUP_ID.test(match[1])) return null;
-  const [, group, spanText, proposalText, index = '0'] = match;
+  const [, group, spanText, proposalText, beforeText, afterText, index = '0'] = match;
   const span = spanText ? spanText.split(',').map((rec) => parseRecord(rec, versions)) : [];
-  const proposal = proposalText ? proposalText.split(',') : [];
+  const [proposal, before, after] = [proposalText, beforeText, afterText].map(hashList);
   const version = versions[Number(index)];
-  if (span.some((rec) => !rec) || !proposal.every((hash) => HASH.test(hash))
+  const hashes = [...proposal, ...before, ...after];
+  if (span.some((rec) => !rec) || !hashes.every((hash) => HASH.test(hash))
     || version === undefined) return null;
-  return [group, { span, proposal, version }];
+  return [group, withContext({ span, proposal, version }, before, after)];
 }
 
 /**
@@ -100,9 +106,12 @@ export function formatSyncState({ path, records, pending = {} }) {
   const format = ({ base, memo, version }) => `${base ?? NONE}${
     memo !== base ? `:${memo ?? NONE}` : ''}${base ? at(version) : ''}`;
   const recordText = records.map((rec) => (rec.group ? `#${rec.group}` : format(rec))).join(';');
+  const contextText = ({ before = [], after = [] } = {}) => (before.length || after.length
+    ? `>${before.join(',')}/${after.join(',')}` : '');
   const pendingText = entries.map(({
-    group, span, proposal, version,
-  }) => `${group}=${span.map(format).join(',')}>${proposal.join(',')}${at(version)}`).join(';');
+    group, span, proposal, context, version,
+  }) => `${group}=${span.map(format).join(',')}>${proposal.join(',')}${contextText(context)}${
+    at(version)}`).join(';');
   return [FORMAT, toPath(path), versions.map(encodeURIComponent).join(','), recordText, pendingText].join('|');
 }
 
@@ -161,10 +170,58 @@ function pairRegion(entries, units, breaks) {
     .map(({ hash, version }) => record(hash, null, version))];
 }
 
+function gaps(records, units) {
+  const memos = records.map((rec, idx) => ({ rec, idx }))
+    .filter(({ rec }) => !rec.group && rec.memo);
+  const anchors = [...lcsMatches(memos.map(({ rec }) => rec.memo), units)]
+    .map(([memo, unit]) => [memos[memo].idx, unit]);
+  const bounds = [[-1, -1], ...anchors, [records.length, units.length]];
+  return bounds.slice(1).map(([end, unitEnd], idx) => {
+    const [start, unitStart] = bounds[idx];
+    return { records: records.slice(start + 1, end), units: units.slice(unitStart + 1, unitEnd) };
+  });
+}
+
+export function recordContext(state, units) {
+  const pending = { ...state.pending };
+  gaps(state.records, units).forEach((gap) => {
+    const groups = gap.records.filter(({ group }) => group && pending[group])
+      .map(({ group }) => group);
+    const first = gap.units.indexOf(null);
+    const before = first === -1 ? gap.units : gap.units.slice(0, first);
+    const after = first === -1 ? [] : gap.units.slice(gap.units.lastIndexOf(null) + 1);
+    groups.forEach((group) => {
+      const { context: _, ...entry } = pending[group];
+      pending[group] = withContext(entry, before, after);
+    });
+  });
+  return { ...state, pending };
+}
+
+const startsWith = (units, list) => list.every((hash, idx) => units[idx] === hash);
+
+function regionOf({ records, units }, placeholders, pending) {
+  const first = records.indexOf(placeholders[0]);
+  const last = records.indexOf(placeholders[placeholders.length - 1]);
+  const { before = [] } = pending[placeholders[0].group].context ?? {};
+  const { after = [] } = pending[placeholders[placeholders.length - 1].group].context ?? {};
+  const neighbors = records.map((rec, at) => ({ rec, at }))
+    .filter(({ rec }) => !rec.group && rec.memo).map(({ at }) => at);
+  if (!neighbors.length && !before.length && !after.length) return units;
+  const between = (from, to) => neighbors.some((at) => at > from && at < to);
+  if (between(first, last) || (!before.length && between(-1, first))
+    || (!after.length && between(last, records.length))
+    || before.length + after.length > units.length || !startsWith(units, before)
+    || !startsWith([...units].reverse(), [...after].reverse())) return null;
+  return units.slice(before.length, units.length - after.length);
+}
+
 /**
  * Records the final content of resolved groups. The page's units are aligned with the memo side
  * of the records; units that match their records are anchors, and a placeholder's region is the
- * page units in the gap that holds it, less one unit for each edited record before and after it.
+ * page units in the gap that holds it. When the gap also holds edited records, or the rollout saw
+ * other units beside the cards, those units must still open and close the gap: they keep their
+ * records, and the units between them are the region.
  * @param {Object} state the sync state
  * @param {String[]} units the page's unit hashes, as the next rollout computes them
  * @param {{ open?: Set<String>, breaks?: Set<String> }} [page] groups that still have markers
@@ -173,37 +230,21 @@ function pairRegion(entries, units, breaks) {
  */
 export function commitRecords(state, units, { open = new Set(), breaks = new Set() } = {}) {
   const { records, pending } = state;
-  const memos = records.map((rec, idx) => ({ rec, idx }))
-    .filter(({ rec }) => !rec.group && rec.memo);
-  const anchors = [...lcsMatches(memos.map(({ rec }) => rec.memo), units)]
-    .map(([memo, unit]) => [memos[memo].idx, unit]);
-  const bounds = [[-1, -1], ...anchors, [records.length, units.length]];
   const replaced = new Map();
   const waiting = [];
-  bounds.slice(1).forEach(([end, unitEnd], idx) => {
-    const [start, unitStart] = bounds[idx];
-    const gap = records.slice(start + 1, end);
-    const placeholders = gap.filter(({ group }) => group && pending[group]);
+  gaps(records, units).forEach((gap) => {
+    const placeholders = gap.records.filter(({ group }) => group && pending[group]);
     const ready = placeholders.filter(({ group }) => !open.has(group));
     if (!ready.length) return;
-    const first = gap.indexOf(placeholders[0]);
-    const last = gap.indexOf(placeholders[placeholders.length - 1]);
-    const neighbors = gap.map((rec, at) => ({ rec, at }))
-      .filter(({ rec }) => !rec.group && rec.memo);
-    const before = neighbors.filter(({ at }) => at < first).length;
-    const after = neighbors.filter(({ at }) => at > last).length;
-    const gapUnits = units.slice(unitStart + 1, unitEnd);
-    let reason = null;
-    if (ready.length < placeholders.length) reason = COMMIT_REASON.openNeighbor;
-    else if (before + after < neighbors.length || before + after > gapUnits.length) {
-      reason = COMMIT_REASON.neighborChanged;
-    }
-    if (reason) {
+    const region = ready.length < placeholders.length ? null : regionOf(gap, placeholders, pending);
+    if (!region) {
+      const reason = ready.length < placeholders.length
+        ? COMMIT_REASON.openNeighbor : COMMIT_REASON.neighborChanged;
       ready.forEach(({ group }) => waiting.push({ group, reason }));
       return;
     }
     const entries = ready.map(({ group }) => ({ group, entry: pending[group] }));
-    const paired = pairRegion(entries, gapUnits.slice(before, gapUnits.length - after), breaks);
+    const paired = pairRegion(entries, region, breaks);
     entries.forEach(({ group }, at) => replaced.set(group, at ? [] : paired));
   });
   records.filter(({ group }) => group && pending[group] && open.has(group))

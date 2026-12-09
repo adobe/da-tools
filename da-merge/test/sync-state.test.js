@@ -55,7 +55,7 @@ const unit = async (html, options) => (await hashesOf(`<div>${html}</div>`, opti
 const H = {};
 before(async () => {
   [H.S] = await hashesOf('<div></div>');
-  await Promise.all(['A', 'A2', 'A3', 'A local', 'B', 'B2', 'B3', 'B local', 'C', 'X', 'Up', 'Mine', 'Intro', 'New']
+  await Promise.all(['A', 'A2', 'A3', 'A local', 'B', 'B2', 'B3', 'B local', 'C', 'C local', 'X', 'Up', 'Mine', 'Intro', 'New']
     .map(async (text) => { H[text] = await unit(`<p>${text}</p>`); }));
 });
 
@@ -106,6 +106,27 @@ describe('sync state', () => {
         `2|${PATH}||${a}|`, `1|${PATH}||${a}`, `1|${PATH}||nothex|`, `1|${PATH}||-|`,
         `1|${PATH}||${a}@1|`, `1|${PATH}||#g1|g1=${a}>bad`, null,
       ].forEach((bad) => expect(parseSyncState(bad, PATH), bad).to.equal(null));
+    });
+
+    it('writes and reads the context of a pending entry, and reads an entry without one', () => {
+      const context = {
+        path: PATH,
+        records: [rec(a, a, 'v1'), { group: 'g1' }, { group: 'g2' }, { group: 'g3' }],
+        pending: {
+          g1: {
+            span: [rec(b, b, 'v1')], proposal: [c], context: { before: [a], after: [b, c] }, version: 'v2',
+          },
+          g2: { span: [], proposal: [a], context: { before: [], after: [c] }, version: 'v1' },
+          g3: { span: [rec(c, c, 'v2')], proposal: [], version: 'v2' },
+        },
+      };
+      const text = `1|${PATH}|v1,v2|${a};#g1;#g2;#g3|g1=${b}>${c}>${a}/${b},${c}@1;g2=>${a}>/${c};g3=${c}@1>@1`;
+      expect(formatSyncState(context)).to.equal(text);
+      expect(parseSyncState(text, PATH)).to.deep.equal(context);
+      expect(parseSyncState(`1|${PATH}|v1,v2|#g3|g3=${c}@1>>/@1`, PATH).pending)
+        .to.deep.equal({ g3: context.pending.g3 });
+      [`1|${PATH}||#g1|g1=>${a}>bad/`, `1|${PATH}||#g1|g1=>${a}>${a}`, `1|${PATH}||#g1|g1=>${a}>${a}/${b}/${c}`]
+        .forEach((bad) => expect(parseSyncState(bad, PATH), bad).to.equal(null));
     });
 
     it('reads the row whatever the case of its key', () => {
@@ -282,7 +303,11 @@ describe('sync state', () => {
         expect(textOf(result.html)).to.equal('A localB2B localC');
         expect(stateOf(result.html)).to.deep.include({
           records: [rec(H.S, H.S, 'v1'), rec(H.A, H.A, 'v1'), { group: 'g2' }, rec(H.C, H.C, 'v1')],
-          pending: { g2: { span: [rec(H.B, H.B, 'v1')], proposal: [H.B2], version: 'v2' } },
+          pending: {
+            g2: {
+              span: [rec(H.B, H.B, 'v1')], proposal: [H.B2], context: { before: [H['A local']], after: [] }, version: 'v2',
+            },
+          },
         });
         const accepted = resolve(result.html, 'g2', CHOICE.source);
         expect(textOf(accepted)).to.equal('A localB2C');
@@ -305,7 +330,11 @@ describe('sync state', () => {
         expect(textOf(result.html)).to.equal('A localB3B localC');
         expect(stateOf(result.html)).to.deep.include({
           records: [rec(H.S, H.S, 'v1'), rec(H.A, H.A, 'v1'), { group: 'g2' }, rec(H.C, H.C, 'v1')],
-          pending: { g2: { span: [rec(H.B, H.B, 'v1')], proposal: [H.B3], version: 'v3' } },
+          pending: {
+            g2: {
+              span: [rec(H.B, H.B, 'v1')], proposal: [H.B3], context: { before: [H['A local']], after: [] }, version: 'v3',
+            },
+          },
         });
         const quiet = await copy({ source: page('<div><p>A</p><p>B3</p><p>C</p></div>'), target: result.html, sourceVersion: 'v3' });
         expect(quiet.html).to.equal(null);
@@ -512,7 +541,7 @@ describe('sync state', () => {
             expect(others).to.deep.equal([]);
             const { records, pending } = stateOf(first.html);
             expect(records.findIndex(({ group }) => group === id)).to.equal(1);
-            expect(pending[id]).to.deep.equal({ span: [], proposal: [], version: 'v1' });
+            expect(pending[id]).to.deep.include({ span: [], proposal: [], version: 'v1' });
             const committed = commit(resolveOnly(first.html, id, CHOICE.mine));
             expect(committed.committed).to.deep.equal([id]);
             const again = await merge(committed.html);
@@ -634,6 +663,8 @@ describe('sync state', () => {
         expect(result.report.groups).to.have.length(1);
         expect(stateOf(result.html).records)
           .to.deep.equal([rec(H.S, H.S, 'v1'), rec(H.A, H.A, 'v1'), { group: 'g1' }, rec(H.C, H.C, 'v1')]);
+        expect(stateOf(result.html).pending.g1.context)
+          .to.deep.equal({ before: [H['A local']], after: [H['C local']] });
         return result.html;
       };
       const around = (...records) => [rec(H.S, H.S, 'v1'), rec(H.A, H.A, 'v1'), ...records, rec(H.C, H.C, 'v1')];
@@ -660,6 +691,25 @@ describe('sync state', () => {
         expect(stateOf(result.html).records).to.deep.equal(around(rec(H.B2, final, 'v2')));
       });
 
+      it('leaves the entry pending when the author deletes a neighbor during review', async () => {
+        const preserved = resolveOnly(await card(), 'g1', CHOICE.mine);
+        ['<p>A local</p>', '<p>C local</p>'].forEach((neighbor) => {
+          expect(commit(preserved.replace(neighbor, ''))).to.deep.equal({
+            committed: [], pending: [{ group: 'g1', reason: COMMIT_REASON.neighborChanged }], html: null,
+          });
+        });
+      });
+
+      it('leaves the entry pending when the author inserts a unit beside a neighbor', async () => {
+        const preserved = resolveOnly(await card(), 'g1', CHOICE.mine);
+        [
+          preserved.replace('<p>A local</p>', '<p>X</p><p>A local</p>'),
+          preserved.replace('<p>C local</p>', '<p>C local</p><p>X</p>'),
+        ].forEach((html) => expect(commit(html)).to.deep.equal({
+          committed: [], pending: [{ group: 'g1', reason: COMMIT_REASON.neighborChanged }], html: null,
+        }));
+      });
+
       it('takes a unit inserted next to the region into the region', async () => {
         const preserved = resolveOnly(await card(), 'g1', CHOICE.mine);
         const after = commit(preserved.replace('<p>B local</p>', '<p>B local</p><p>X</p>'));
@@ -675,6 +725,39 @@ describe('sync state', () => {
           expect(again.report.counts.needsReview).to.equal(0);
           expect(textOf(again.html ?? html)).to.equal(textOf(html));
         }));
+      });
+    });
+
+    describe('with a neighbor edited before the rollout', () => {
+      const UP = page('<div><p>A2</p><p>B</p><p>C</p></div>');
+      const card = async () => {
+        const target = (await inSync()).replace('<p>A</p><p>B</p>', '<p>A local</p><p>B local</p>');
+        const result = await copy({ source: UP, target, sourceVersion: 'v2' });
+        expect(result.report.groups).to.have.length(1);
+        expect(stateOf(result.html).pending.g1.context).to.deep.equal({ before: [], after: [H['B local']] });
+        return result.html;
+      };
+
+      it('commits the region and keeps the neighbor record when the neighbor is untouched', async () => {
+        const result = commit(resolveOnly(await card(), 'g1', CHOICE.neither));
+        expect(result.committed).to.deep.equal(['g1']);
+        expect(textOf(result.html)).to.equal('B localC');
+        expect(stateOf(result.html)).to.deep.include({
+          records: [rec(H.S, H.S, 'v1'), rec(H.A2, null, 'v2'), rec(H.B, H.B, 'v1'), rec(H.C, H.C, 'v1')],
+          pending: {},
+        });
+      });
+
+      it('leaves the entry pending when the author edits the neighbor during review, and loses nothing', async () => {
+        const resolved = resolveOnly(await card(), 'g1', CHOICE.neither).replace('<p>B local</p>', '<p>A2</p>');
+        expect(textOf(resolved)).to.equal('A2C');
+        expect(commit(resolved)).to.deep.equal({
+          committed: [], pending: [{ group: 'g1', reason: COMMIT_REASON.neighborChanged }], html: null,
+        });
+        const next = await copy({ source: page('<div><p>A3</p><p>B</p><p>C</p></div>'), target: resolved, sourceVersion: 'v3' });
+        expect(next.report.counts.needsReview).to.equal(1);
+        expect(textOf(next.html)).to.include('A2');
+        expect(textOf(v2Merge.resolveAllHtml(next.html, CHOICE.mine, hashing))).to.equal('A2C');
       });
     });
 

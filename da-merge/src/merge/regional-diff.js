@@ -11,7 +11,7 @@
  */
 import { hashContent } from '../utils/hashes.js';
 import lcsMatches from '../utils/lcs.js';
-import { baseHashes, record } from '../utils/sync-state.js';
+import { baseHashes, record, recordContext } from '../utils/sync-state.js';
 import threeWayMerge from './smart-merge.js';
 import {
   ADDED_TAG, BASE_TAG, DELETED_TAG, KIND, LOC_MARKERS, REASON, SIDE, attrString, createGroupIds,
@@ -864,6 +864,13 @@ export default function createRegionalDiff({ document }) {
 
   const bare = ({ base, memo, version }) => record(base, memo, version);
 
+  async function withPageContext(state, html, hashing) {
+    const wrapper = document.createElement('div');
+    wrapper.innerHTML = `<main>${html}</main>`;
+    const blocks = await getHashedBlocks(wrapper, hashing);
+    return recordContext(state, blocks.map(({ block, hash }) => (block.fixed ? null : hash)));
+  }
+
   // Records in page order: new and refreshed groups get placeholders, open groups keep theirs, and
   // a group that is no longer on the page gets its old records back.
   function finalRecords({ records, cards }, groups, html, pending) {
@@ -933,9 +940,10 @@ export default function createRegionalDiff({ document }) {
     const { html, groups } = buildHtmlFromBlocks(result.blocks, { nextId, reason, bases });
     const pageChanged = result.blocks.some(({ mark, refreshed }) => mark || refreshed)
       || result.blocks.map(({ hash }) => hash).join() !== destBlocks.map(({ hash }) => hash).join();
+    const state = finalRecords(result, groups, html, pending);
     return {
       html,
-      ...finalRecords(result, groups, html, pending),
+      ...(await withPageContext(state, html, { site, config })),
       keptLocal: result.keptLocal,
       unmarkable: result.unmarkable,
       review: result.review > 0,
@@ -1130,7 +1138,9 @@ export default function createRegionalDiff({ document }) {
     });
     offered.flatMap(({ groups }) => groups).forEach(open);
     local.groups.forEach(open);
-    return { records, pending, matched: [...matched] };
+    const state = main ? await withPageContext({ records, pending }, main.innerHTML, hashing)
+      : { records, pending };
+    return { ...state, matched: [...matched] };
   }
 
   async function regionalDiff(
