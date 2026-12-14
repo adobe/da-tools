@@ -18,6 +18,7 @@ export default defineConfig([
     'coverage',
     'dist/*',
     'da-merge/src/utils/object_hash.js',
+    '**/.releaserc.cjs',
   ]),
   {
     languageOptions: {
