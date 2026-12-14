@@ -731,6 +731,22 @@ describe('applyCopy', () => {
       expect(result.report.outcome).to.equal('written');
     });
 
+    ['rolloutbase', 'syncstate'].forEach((key) => {
+      [false, true].forEach((recordBaseline) => {
+        it(`overwrites an empty target with ${key}, recordBaseline ${recordBaseline}`, async () => {
+          const source = page('<div><p>A</p></div>');
+          const initial = await copy({ source, behavior: 'overwrite', recordBaseline: true, legacyMetadata: key === 'rolloutbase' });
+          const value = metadataOf(initial.html)[key].content.textContent;
+          const target = page('<div></div>', { [key]: value });
+          const result = await copy({ source, target, behavior: 'merge', recordBaseline });
+          expect(mainOf(result.html)).to.equal('<div><p>A</p></div>');
+          expect(result.report.outcome).to.equal('written');
+          expect(result.report.groups).to.deep.equal([]);
+          expect(Boolean(metadataOf(result.html).syncstate)).to.equal(recordBaseline);
+        });
+      });
+    });
+
     it('keeps one group for a unit that still has open grouped markup', async () => {
       const result = await copy({
         source: page('<div><p>A2</p></div>'), target: openTarget, behavior: 'merge', recordBaseline: false,

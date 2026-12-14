@@ -518,10 +518,7 @@ export default function createApplyCopy({
     }
     const extra = { legacyHashes };
     const targetMain = targetDoc && getSectionedMain(targetDoc);
-    const targetMetadata = targetDoc?.querySelector(DA_METADATA_SELECTOR);
-    const hasRecords = !!(readSyncState(targetMetadata, path)
-      || getRolloutBase(targetMetadata, path));
-    const missing = !targetDoc || (targetMain && isEmptyMain(targetMain) && !hasRecords);
+    const missing = !targetDoc || (targetMain && isEmptyMain(targetMain));
     const snapshot = isSnapshotPath(path) || (!!sourcePath && isSnapshotPath(sourcePath));
     const options = {
       source: sourceDoc,
