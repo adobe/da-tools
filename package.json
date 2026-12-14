@@ -9,9 +9,9 @@
     "da-merge"
   ],
   "scripts": {
-    "test": "nx run-many -t test && npm run test:release",
+    "test": "npm test --workspaces --if-present && npm run test:release",
     "test:release": "mocha test/release-config.test.js",
-    "lint": "nx run-many -t lint && eslint test",
+    "lint": "npm run lint --workspaces --if-present && eslint test",
     "semantic-release": "npx --no --workspaces semantic-release",
     "semantic-release-dry": "npx --no --workspaces semantic-release --dry-run --branches $CI_BRANCH",
     "prepare": "husky"
@@ -28,7 +28,6 @@
     "mocha": "11.8.0",
     "mocha-multi-reporters": "1.5.2",
     "mocha-suppress-logs": "0.6.0",
-    "nx": "23.3.3",
     "semantic-release": "25.0.9",
     "semantic-release-monorepo": "8.0.2"
   },
