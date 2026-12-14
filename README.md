@@ -42,6 +42,8 @@ da-tools/
 1. Create a new directory at the root: `mkdir da-new-tool`
 2. Add a `package.json` in the new directory
 3. Add the directory name to the `workspaces` array in the root `package.json`
+4. Add a package-local `.releaserc.cjs` in the new directory. Releases run per workspace, so a workspace without one is not configured for its own tags and commit analysis. Use `module.exports = require('../.releaserc.cjs');` for the default `<package-name>-v<version>` tags, or spread the root config and set `tagFormat` (as `da-parser` does to keep `v<version>` tags). The root config limits analysis and release notes to commits touching the workspace and reports failures directly through `@semantic-release/github`.
+5. Add the workspace and its expected `tagFormat` and release type to `expected` in `test/release-config.test.js`. `npm run test:release` fails if a workspace has no release config, no expectation, the wrong tag format, or picks up commits from other workspaces.
 
 ## License
 

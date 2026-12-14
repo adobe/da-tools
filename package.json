@@ -9,8 +9,9 @@
     "da-merge"
   ],
   "scripts": {
-    "test": "nx run-many -t test",
-    "lint": "nx run-many -t lint",
+    "test": "nx run-many -t test && npm run test:release",
+    "test:release": "mocha test/release-config.test.js",
+    "lint": "nx run-many -t lint && eslint test",
     "semantic-release": "npx --no --workspaces semantic-release",
     "semantic-release-dry": "npx --no --workspaces semantic-release --dry-run --branches $CI_BRANCH",
     "prepare": "husky"

@@ -6,5 +6,6 @@ module.exports = {
     "@semantic-release/npm",
     ["@semantic-release/github", {}],
   ],
+  fail: [["@semantic-release/github", {}]],
   branches: ['main'],
 };
