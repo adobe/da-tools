@@ -116,7 +116,7 @@ Stored `acceptedhashes` and `rejectedhashes` that an earlier editor wrote before
 
 Metadata keys are read without regard to case. When the engine rewrites the `da-metadata` rows, each existing row keeps its key as written (for example `rejectedHashes`). Rows the engine adds use its own spelling (`syncstate`, `rolloutorder`, `diff-label-local`, `diff-label-upstream`). Rows whose keys differ only by case are merged into the first one, with their values joined by commas.
 
-`merge` writes the source into a missing target, and into an empty one without records, as `overwrite` does. `merge` and `smart-overwrite` merge an empty target that has records: the author removed the content on purpose.
+`merge` writes the source into a missing or empty target, as `overwrite` does. `smart-overwrite` merges an empty target that has records: the author removed the content on purpose.
 
 `smart-overwrite` falls back to a merge with a reason: `no-baseline` (no sync state yet) or `page-too-large` (more than `maxUnits` units on one side).
 
