@@ -34,7 +34,7 @@
   },
   "devDependencies": {
     "@adobe/da-parser": "*",
-    "@adobe/eslint-config-helix": "3.0.35",
+    "@adobe/eslint-config-helix": "3.0.36",
     "@eslint/config-helpers": "0.7.0",
     "@esm-bundle/chai": "4.3.4-fix.0",
     "@web/test-runner": "1.0.1",
