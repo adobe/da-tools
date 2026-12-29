@@ -334,6 +334,141 @@ describe('Parsing test suite', () => {
     expect(doc2aem(yDoc)).to.equal(html);
   });
 
+  it('round-trips data-asset-src on img', () => {
+    const html = `
+<body>
+  <header></header>
+  <main><div><p><img src="./media_1.png" data-asset-src="urn:aaid:aem:1"></p></div></main>
+  <footer></footer>
+</body>
+`;
+    const yDoc = new Y.Doc();
+    aem2doc(html, yDoc);
+
+    const schema = getSchema();
+    const pmDoc = yDocToProsemirror(schema, yDoc);
+    const images = [];
+    pmDoc.descendants((node) => {
+      if (node.type === schema.nodes.image) images.push(node.attrs);
+    });
+    expect(images).to.have.lengthOf(1);
+    expect(images[0].dataAssetSrc).to.equal('urn:aaid:aem:1');
+
+    const result = collapseWhitespace(doc2aem(yDoc));
+    expect(result).to.match(/<picture>.*<img[^>]*data-asset-src="urn:aaid:aem:1"[^>]*>/);
+  });
+
+  it('round-trips data-asset-src on an editable image link', () => {
+    const url = 'https://delivery-x/adobe/assets/urn:aaid:aem:1/as/a.jpg';
+    const html = `
+<body>
+  <header></header>
+  <main><div><p><a href="${url}" data-edit-as="image" data-asset-src="urn:aaid:aem:1">${url}</a></p></div></main>
+  <footer></footer>
+</body>
+`;
+    const yDoc = new Y.Doc();
+    aem2doc(html, yDoc);
+
+    const result = collapseWhitespace(doc2aem(yDoc));
+    expect(result).to.include('data-edit-as="image"');
+    expect(result).to.include('data-asset-src="urn:aaid:aem:1"');
+  });
+
+  it('round-trips data-asset-src on plain links', () => {
+    const html = `
+<body>
+  <header></header>
+  <main><div><p><a href="./media_report.pdf" data-asset-src="urn:dach:aem:relative">report.pdf</a> <a href="https://main--site--org.aem.page/media.pdf" data-asset-src="urn:dach:aem:absolute">absolute.pdf</a></p></div></main>
+  <footer></footer>
+</body>
+`;
+    const yDoc = new Y.Doc();
+    aem2doc(html, yDoc);
+
+    const result = collapseWhitespace(doc2aem(yDoc));
+    expect(result).to.include('<a href="./media_report.pdf" data-asset-src="urn:dach:aem:relative">report.pdf</a>');
+    expect(result).to.include('<a href="https://main--site--org.aem.page/media.pdf" data-asset-src="urn:dach:aem:absolute">absolute.pdf</a>');
+  });
+
+  it('keeps adjacent plain links with different data-asset-src values separate', () => {
+    const html = `
+<body>
+  <header></header>
+  <main><div><p><a href="/report.pdf" data-asset-src="urn:dach:aem:first">first</a><a href="/report.pdf" data-asset-src="urn:dach:aem:second">second</a></p></div></main>
+  <footer></footer>
+</body>
+`;
+    const yDoc = new Y.Doc();
+    aem2doc(html, yDoc);
+
+    expect(doc2aem(yDoc)).to.equal(html);
+  });
+
+  it('escapes data-asset-src attribute values', () => {
+    const html = `
+<body>
+  <header></header>
+  <main><div><p><a href="./media_report.pdf" data-asset-src="urn:x&quot;&amp;&lt;b&gt;x&gt;">report.pdf</a></p></div></main>
+  <footer></footer>
+</body>
+`;
+    const yDoc = new Y.Doc();
+    aem2doc(html, yDoc);
+
+    const result = collapseWhitespace(doc2aem(yDoc));
+    const serializedAttribute = 'data-asset-src="urn:x&#x22;&#x26;<b>x>"';
+    expect(result).to.include(serializedAttribute);
+    expect(result.match(/data-asset-src=/g)).to.have.lengthOf(1);
+  });
+
+  it('preserves data-asset-src from a picture image link anchor', () => {
+    const html = `
+<body>
+  <header></header>
+  <main><div><a href="https://example.com/page" data-asset-src="urn:aaid:aem:1"><picture><source srcset="./media_1.png"><img src="./media_1.png"></picture></a></div></main>
+  <footer></footer>
+</body>
+`;
+    const yDoc = new Y.Doc();
+    aem2doc(html, yDoc);
+
+    const result = collapseWhitespace(doc2aem(yDoc));
+    expect(result).to.match(/<a href="https:\/\/example\.com\/page"><picture>.*<img[^>]*data-asset-src="urn:aaid:aem:1"[^>]*>/);
+  });
+
+  it('anchor data-asset-src wins over a nested image value', () => {
+    const html = `
+<body>
+  <header></header>
+  <main><div><a href="https://example.com/page" data-asset-src="urn:a"><img src="./media_1.png" data-asset-src="urn:b"></a></div></main>
+  <footer></footer>
+</body>
+`;
+    const yDoc = new Y.Doc();
+    aem2doc(html, yDoc);
+
+    const result = collapseWhitespace(doc2aem(yDoc));
+    expect(result).to.match(/<img[^>]*data-asset-src="urn:a"[^>]*>/);
+    expect(result.match(/data-asset-src="urn:a"/g)).to.have.lengthOf(1);
+    expect(result).to.not.contain('urn:b');
+  });
+
+  it('omits data-asset-src when absent and ignores unknown data attributes', () => {
+    const html = `
+<body>
+  <header></header>
+  <main><div><p><img src="./media_1.png"><a href="/page" data-unknown-attr="urn:old">link</a></p></div></main>
+  <footer></footer>
+</body>
+`;
+    const yDoc = new Y.Doc();
+    aem2doc(html, yDoc);
+
+    expect(doc2aem(yDoc)).to.not.contain('data-asset-src');
+    expect(doc2aem(yDoc)).to.not.contain('data-unknown-attr');
+  });
+
   it('Test image focal point values are attribute-encoded', async () => {
     const html = '<body><header></header><main><div><img src="/a.png" data-focal-x="0&quot; onerror=&quot;alert(1)" data-focal-y="0"></div></main><footer></footer></body>';
     const yDoc = new Y.Doc();

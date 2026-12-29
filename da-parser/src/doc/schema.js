@@ -141,6 +141,7 @@ const baseNodes = {
       href: { default: null, validate: 'string|null' },
       dataFocalX: { default: null, validate: 'string|null' },
       dataFocalY: { default: null, validate: 'string|null' },
+      dataAssetSrc: { default: null, validate: 'string|null' },
       editAs: { default: null, validate: 'string|null' },
       ...topLevelAttrs,
     },
@@ -156,6 +157,7 @@ const baseNodes = {
           return {
             src,
             alt: dom.getAttribute('title') || null,
+            dataAssetSrc: dom.getAttribute('data-asset-src'),
             editAs: 'image',
             ...getTopLevelParseAttrs(dom),
           };
@@ -170,6 +172,7 @@ const baseNodes = {
             href: dom.getAttribute('href'),
             dataFocalX: dom.getAttribute('data-focal-x'),
             dataFocalY: dom.getAttribute('data-focal-y'),
+            dataAssetSrc: dom.getAttribute('data-asset-src'),
             editAs: dom.getAttribute('data-edit-as') === 'image' ? 'image' : null,
             ...getTopLevelParseAttrs(dom),
           };
@@ -184,7 +187,7 @@ const baseNodes = {
     ],
     toDOM(node) {
       const {
-        src, alt, title, href, dataFocalX, dataFocalY, editAs,
+        src, alt, title, href, dataFocalX, dataFocalY, dataAssetSrc, editAs,
       } = node.attrs;
       const attrs = {
         src,
@@ -195,6 +198,7 @@ const baseNodes = {
       };
       if (dataFocalX != null) attrs['data-focal-x'] = dataFocalX;
       if (dataFocalY != null) attrs['data-focal-y'] = dataFocalY;
+      if (dataAssetSrc != null) attrs['data-asset-src'] = dataAssetSrc;
       if (editAs != null) attrs['data-edit-as'] = editAs;
       // TODO: This is temp code to store the focal data in the title attribute
       // Once helix properly supports data-focal-x and data-focal-y, we can remove this code
@@ -329,6 +333,7 @@ const baseMarks = {
     attrs: {
       href: {},
       title: { default: null },
+      dataAssetSrc: { default: null, validate: 'string|null' },
       ...topLevelAttrs,
     },
     inclusive: false,
@@ -336,13 +341,20 @@ const baseMarks = {
       {
         tag: 'a[href]',
         getAttrs(dom) {
-          return { href: dom.getAttribute('href'), title: dom.getAttribute('title'), ...getTopLevelParseAttrs(dom) };
+          return {
+            href: dom.getAttribute('href'),
+            title: dom.getAttribute('title'),
+            dataAssetSrc: dom.getAttribute('data-asset-src'),
+            ...getTopLevelParseAttrs(dom),
+          };
         },
       },
     ],
     toDOM(node) {
-      const { href, title } = node.attrs;
-      return ['a', { href, title, ...getTopLevelToDomAttrs(node) }, 0];
+      const { href, title, dataAssetSrc } = node.attrs;
+      const attrs = { href, title, ...getTopLevelToDomAttrs(node) };
+      if (dataAssetSrc != null) attrs['data-asset-src'] = dataAssetSrc;
+      return ['a', attrs, 0];
     },
   },
   code: {

@@ -11,6 +11,7 @@
  */
 import * as Y from 'yjs';
 import { prosemirrorToYXmlFragment } from 'y-prosemirror';
+import { DOMSerializer } from 'prosemirror-model';
 import { expect } from './test-utils.js';
 import { doc2aem } from '../src/doc/parser.js';
 import { getSchema } from '../src/doc/schema.js';
@@ -64,6 +65,33 @@ describe('YDoc to HTML conversion', () => {
     expect(attrs['data-edit-as']).to.equal('image');
   });
 
+  it('image node toDOM emits data-asset-src', () => {
+    const schema = getSchema();
+    const imageNode = schema.nodes.image.create({
+      src: 'https://example.com/foo.jpg',
+      dataAssetSrc: 'urn:aaid:aem:1',
+    });
+
+    const [tag, attrs] = schema.nodes.image.spec.toDOM(imageNode);
+    expect(tag).to.equal('img');
+    expect(attrs['data-asset-src']).to.equal('urn:aaid:aem:1');
+    if (typeof document !== 'undefined') {
+      const dom = DOMSerializer.fromSchema(schema).serializeNode(imageNode);
+      expect(dom.getAttribute('data-asset-src')).to.equal('urn:aaid:aem:1');
+    }
+  });
+
+  it('image node toDOM omits null data-asset-src', () => {
+    const schema = getSchema();
+    const imageNode = schema.nodes.image.create({
+      src: 'https://example.com/foo.jpg',
+      dataAssetSrc: null,
+    });
+
+    const [, attrs] = schema.nodes.image.spec.toDOM(imageNode);
+    expect(attrs).to.not.have.property('data-asset-src');
+  });
+
   it('image node toDOM omits data-edit-as for normal images', () => {
     const schema = getSchema();
     const imageNode = schema.nodes.image.create({
@@ -95,5 +123,44 @@ describe('YDoc to HTML conversion', () => {
 
     expect(collapsed).to.include('<p><a href="https://example.com/foo.jpg" title="Alt Text" data-edit-as="image">https://example.com/foo.jpg</a></p>');
     expect(collapsed).to.not.include('<picture>');
+  });
+
+  it('editable image link keeps data-asset-src through Yjs serialization', () => {
+    const schema = getSchema();
+    const imageNode = schema.nodes.image.create({
+      src: 'https://example.com/foo.jpg',
+      alt: 'Alt Text',
+      dataAssetSrc: 'urn:aaid:aem:1',
+      editAs: 'image',
+    });
+    const pmDoc = schema.nodes.doc.create(null, [
+      schema.nodes.paragraph.create(null, [imageNode]),
+    ]);
+
+    const yDoc = new Y.Doc();
+    prosemirrorToYXmlFragment(pmDoc, yDoc.getXmlFragment('prosemirror'));
+
+    const result = collapseWhitespace(doc2aem(yDoc));
+    expect(result).to.include('data-edit-as="image"');
+    expect(result).to.include('data-asset-src="urn:aaid:aem:1"');
+  });
+
+  it('link mark keeps data-asset-src through Yjs serialization', () => {
+    const schema = getSchema();
+    const link = schema.marks.link.create({
+      href: '/media_report.pdf',
+      dataAssetSrc: 'urn:dach:aem:1',
+    });
+    const pmDoc = schema.nodes.doc.create(null, [
+      schema.nodes.paragraph.create(null, [
+        schema.text('report.pdf', [link]),
+      ]),
+    ]);
+
+    const yDoc = new Y.Doc();
+    prosemirrorToYXmlFragment(pmDoc, yDoc.getXmlFragment('prosemirror'));
+
+    const result = collapseWhitespace(doc2aem(yDoc));
+    expect(result).to.include('<a href="/media_report.pdf" data-asset-src="urn:dach:aem:1">report.pdf</a>');
   });
 });

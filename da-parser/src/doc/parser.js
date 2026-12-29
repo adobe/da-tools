@@ -199,6 +199,7 @@ function fixImageLinks(node) {
         const {
           href, title,
           'da-diff-added': daDiffAdded,
+          dataAssetSrc,
         } = child.properties;
         let hasImages = false;
 
@@ -206,6 +207,7 @@ function fixImageLinks(node) {
           href,
           title,
           ...(daDiffAdded === '' ? { 'da-diff-added': daDiffAdded } : {}),
+          ...(dataAssetSrc != null ? { dataAssetSrc } : {}),
         };
 
         child.children.forEach((linkChild) => {
@@ -410,7 +412,7 @@ const getMetadata = (metadataTree) => {
   return attrs;
 };
 
-const TEXT_ATTRS = new Set(['alt', 'title']);
+const TEXT_ATTRS = new Set(['alt', 'title', 'data-asset-src']);
 
 function encodeAttrValue(value) {
   return String(value)
@@ -646,7 +648,10 @@ function tohtml(node, unitDiffAttrs = {}) {
       if (attributes['data-edit-as'] === 'image') {
         const daDiffAddedStr = attributes['da-diff-added'] === '' ? ' da-diff-added=""' : '';
         const titleStr = attributes.alt ? ` title="${encodeAttrValue(attributes.alt)}"` : '';
-        return `<a href="${src}"${titleStr} data-edit-as="image"${daDiffAddedStr}>${escapeBrackets(src)}</a>`;
+        const dataAssetSrcStr = attributes['data-asset-src'] != null
+          ? ` data-asset-src="${encodeAttrValue(attributes['data-asset-src'])}"`
+          : '';
+        return `<a href="${src}"${titleStr} data-edit-as="image"${dataAssetSrcStr}${daDiffAddedStr}>${escapeBrackets(src)}</a>`;
       }
       if (attributes.href) {
         // hoist link attributes back to <a>
